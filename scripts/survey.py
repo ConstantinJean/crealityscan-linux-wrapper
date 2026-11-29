@@ -127,9 +127,9 @@ def report(root=Path('/sys/bus/usb/devices'), v4l=Path('/sys/class/video4linux')
 
 
 def other_scanners(root=Path('/sys/bus/usb/devices')):
-    """Connected Orbbec-made devices that are not the Pika (2bc5:0c0b)."""
-    return [f'{read(d/"product") or "unknown scanner"} (USB {read(d/"idVendor")}:{read(d/"idProduct")})'
-            for d in scanners(root) if read(d/'idVendor') == ORBBEC_VID and read(d/'idProduct') != '0c0b']
+    """Connected Orbbec-made devices that are not supported yet (neither Pika 0c0b nor Ferret 069c)."""
+    return [f'{read(d/"product") or "unknown scanner"} (USB {ORBBEC_VID}:{read(d/"idProduct")})'
+            for d in scanners(root) if read(d/'idVendor') == ORBBEC_VID and read(d/'idProduct') not in ('0c0b', '069c')]
 
 
 if __name__ == '__main__':

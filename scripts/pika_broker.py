@@ -20,7 +20,7 @@ import socket
 import sys
 import time
 
-KEYS = ('0:0', '0:1', '2:0', '2:1')
+KEYS = ('0:0', '0:1', '2:0', '2:1', '4:0', '4:1')
 WAIT_SECONDS = 3  # below the bridge's 4 s reply limit; the SDK retries while the scanner reboots
 
 

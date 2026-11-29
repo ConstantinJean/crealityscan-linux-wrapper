@@ -25,12 +25,12 @@ assert C.sizeof(Xu) == 16
 XU_QUERY = 0xC0107521
 G_CTRL, S_CTRL, QUERYCTRL = 0xC008561B, 0xC008561C, 0xC0445624
 nodes = sys.argv[1:]
-if len(nodes) != 2:
-    raise SystemExit('usage: control-helper.py /dev/videoDEPTH /dev/videoRGB')
+if len(nodes) not in (2, 3):
+    raise SystemExit('usage: control-helper.py /dev/video0 /dev/video1 [/dev/video2]')
 token = os.environ['PIKA_CAMERA_TOKEN'].encode()
 if not 16 <= len(token) <= 63: raise SystemExit('invalid token')
 expected_serial = os.environ['PIKA_USB_SERIAL']
-locks = [threading.RLock(), threading.RLock()]
+locks = [threading.RLock() for _ in nodes]
 state = []
 for index, node in enumerate(nodes):
     resolved = Path('/sys/class/video4linux', Path(node).name, 'device').resolve(strict=True)
@@ -38,7 +38,7 @@ for index, node in enumerate(nodes):
     while not (interface / 'bInterfaceNumber').exists(): interface = interface.parent
     parent = interface.parent
     assert (parent/'idVendor').read_text().strip() == '2bc5'
-    assert (parent/'idProduct').read_text().strip() == '0c0b'
+    assert (parent/'idProduct').read_text().strip() in ('0c0b', '069c')
     assert (parent/'serial').read_text().strip() == expected_serial
     assert int((interface/'bInterfaceNumber').read_text().strip(),16) == index*2
     # Verify the measured XU descriptor, rather than relying only on the product ID.
@@ -52,7 +52,7 @@ for index, node in enumerate(nodes):
 # broker (scripts/pika_broker.py) finds the same scanner again by serial and passes a
 # fresh descriptor; without a broker a vanished device stays an error.
 BROKER = os.environ.get('PIKA_BROKER')
-ENDPOINT_KEYS = ('0:0', '2:0')
+ENDPOINT_KEYS = ('0:0', '2:0', '4:0')
 
 def reopen(ep):
     import socket
@@ -107,7 +107,7 @@ class Handler(socketserver.BaseRequestHandler):
         try:
             if self.read(64) != token.ljust(64,b'\0'): return
             op,ep,selector,n=struct.unpack('<4I',self.read(16))
-            if ep>1 or n>1024: return
+            if ep>=len(state) or n>1024: return
             payload=self.read(n)
             out=b''; error=0
             try:

@@ -27,16 +27,23 @@
 #include <netinet/tcp.h>
 #include <sys/file.h>
 #include <sys/un.h>
-#define BYTES (1280 * 960)
-struct metadata_capture { int fd,streaming; void *maps[4]; size_t lengths[4]; unsigned count; uint32_t pending_sequence; unsigned pending_length; unsigned char pending[256]; };
+#define MAX_BYTES (1920 * 1080 * 3)
+struct shared_metadata {
+  unsigned char scr[3][6];
+  unsigned char have_scr[3];
+};
+static struct shared_metadata *shared_meta;
+struct metadata_capture { int fd,streaming; void *maps[16]; size_t lengths[16]; unsigned count; int have_pending; uint32_t pending_sequence; unsigned pending_length; unsigned char pending[256]; };
 struct capture {
   struct metadata_capture meta;
   int fd, streaming;
-  void *maps[4];
-  size_t lengths[4];
+  unsigned ep;
+  void *maps[16];
+  size_t lengths[16];
   unsigned count;
   uint32_t sequence;
   unsigned frame_bytes;
+  unsigned skipped_logged;
   int compressed;
   struct v4l2_format previous_format;
   struct v4l2_streamparm previous_rate;
@@ -95,7 +102,8 @@ static int pika_node(const char *node) {
       f = fopen(file, "r");
       if (!f)
         return 0;
-      ok = fgets(s, sizeof(s), f) && strtoul(s, NULL, 16) == 0x0c0b;
+      unsigned long pid = fgets(s, sizeof(s), f) ? strtoul(s, NULL, 16) : 0;
+      ok = (pid == 0x0c0b || pid == 0x069c);
       fclose(f);
       return ok;
     }
@@ -134,15 +142,15 @@ static int broker_open(const char *key) {
 }
 static int node_open(const char *node, const char *key) {
   if (getenv("PIKA_BROKER")) return broker_open(key);
-  if (!node || !pika_node(node)) { fprintf(stderr, "Refused non-Pika or unverified node\n"); errno = EACCES; return -1; }
+  if (!node || !pika_node(node)) { fprintf(stderr, "Refused non-scanner or unverified node\n"); errno = EACCES; return -1; }
   return open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
 }
 static int metadata_open(struct metadata_capture *m,const char *node,const char *key) {
   m->fd=node_open(node,key);if(m->fd<0)return -1;
   struct v4l2_format fmt={.type=V4L2_BUF_TYPE_META_CAPTURE};
   if(xioctl(m->fd,VIDIOC_G_FMT,&fmt)||fmt.fmt.meta.dataformat!=V4L2_META_FMT_UVC)return -1;
-  struct v4l2_requestbuffers req={.count=4,.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
-  if(xioctl(m->fd,VIDIOC_REQBUFS,&req)||!req.count||req.count>4)return -1;
+  struct v4l2_requestbuffers req={.count=16,.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
+  if(xioctl(m->fd,VIDIOC_REQBUFS,&req)||!req.count||req.count>16)return -1;
   m->count=req.count;
   for(unsigned i=0;i<req.count;i++){
     struct v4l2_buffer b={.type=req.type,.memory=req.memory,.index=i};
@@ -163,31 +171,54 @@ static void metadata_close(struct metadata_capture *m){
   if(xioctl(m->fd,VIDIOC_REQBUFS,&req))cleanup_failed=1;
   close(m->fd);m->fd=-1;
 }
-static unsigned metadata_frame(struct metadata_capture *m,uint32_t sequence,unsigned char *uvc){
-  if(m->pending_length){
-    if(m->pending_sequence==sequence){unsigned n=m->pending_length;memcpy(uvc,m->pending,n);m->pending_length=0;return n;}
-    if(m->pending_sequence>sequence)return 0;
-    m->pending_length=0;
+static unsigned metadata_parse_uvc(const unsigned char *data,unsigned bytesused,unsigned char *uvc,unsigned ep){
+  unsigned length=0;
+  for(unsigned pos=0;pos+12<=bytesused;){
+    unsigned n=data[pos+10];if(n<2||pos+10+n>bytesused)break;
+    if(n>=12&&(data[pos+11]&0x0c)==0x0c){
+      memcpy(uvc,data+pos+10,n);length=n;
+      if(ep<3&&shared_meta){memcpy(shared_meta->scr[ep],uvc+6,6);shared_meta->have_scr[ep]=1;}
+      if(n>12)break;
+    }
+    pos+=10+n;
   }
-  for(unsigned attempt=0;attempt<8&&!stopping;attempt++){
+  return length;
+}
+static void metadata_drain(struct metadata_capture *m,unsigned ep){
+  if(m->fd<0)return;
+  unsigned char uvc[256];
+  for(unsigned attempt=0;attempt<16&&!stopping;attempt++){
     struct pollfd p={.fd=m->fd,.events=POLLIN};
-    if(poll(&p,1,200)<=0)return 0;
+    if(poll(&p,1,0)<=0)break;
+    struct v4l2_buffer b={.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
+    if(xioctl(m->fd,VIDIOC_DQBUF,&b))break;
+    if(b.index<m->count&&b.bytesused<=m->lengths[b.index])metadata_parse_uvc(m->maps[b.index],b.bytesused,uvc,ep);
+    if(xioctl(m->fd,VIDIOC_QBUF,&b))break;
+  }
+}
+static unsigned metadata_frame(struct metadata_capture *m,uint32_t sequence,unsigned char *uvc,unsigned ep,unsigned node_count){
+  if(m->have_pending){
+    if(m->pending_sequence==sequence){unsigned n=m->pending_length;if(n)memcpy(uvc,m->pending,n);m->have_pending=0;m->pending_length=0;return n;}
+    if(m->pending_sequence>sequence)return 0;
+    m->have_pending=0;m->pending_length=0;
+  }
+  int timeout_ms=node_count==3?2:200;
+  for(unsigned attempt=0;attempt<16&&!stopping;attempt++){
+    struct pollfd p={.fd=m->fd,.events=POLLIN};
+    if(poll(&p,1,timeout_ms)<=0)return 0;
     struct v4l2_buffer b={.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
     if(xioctl(m->fd,VIDIOC_DQBUF,&b))return 0;
     unsigned length=0;
-    if(b.index<m->count&&b.bytesused<=m->lengths[b.index]&&b.sequence>=sequence){
-      const unsigned char *data=m->maps[b.index];
-      for(unsigned pos=0;pos+12<=b.bytesused;){
-        unsigned n=data[pos+10];if(n<2||pos+10+n>b.bytesused)break;
-        if(n>=12&&(data[pos+11]&0x0c)==0x0c){memcpy(uvc,data+pos+10,n);length=n;if(n>12)break;}
-        pos+=10+n;
-      }
-      if(sequence<5)fprintf(stderr,"UVC metadata sequence=%u bytes=%u header=%u flags=%02x\n",sequence,b.bytesused,length,length?uvc[1]:0);
+    if(b.index<m->count&&b.bytesused<=m->lengths[b.index]){
+      length=metadata_parse_uvc(m->maps[b.index],b.bytesused,uvc,ep);
+      if(b.sequence>=sequence&&sequence<5)
+        fprintf(stderr,"UVC metadata ep=%u sequence=%u bytes=%u header=%u flags=%02x scr0=%02x\n",
+                ep,sequence,b.bytesused,length,length?uvc[1]:0,length>=7?uvc[6]:0);
     }
     uint32_t meta_sequence=b.sequence;
     if(xioctl(m->fd,VIDIOC_QBUF,&b))return 0;
     if(meta_sequence==sequence)return length;
-    if(meta_sequence>sequence){m->pending_sequence=meta_sequence;m->pending_length=length;memcpy(m->pending,uvc,length);return 0;}
+    if(meta_sequence>sequence){m->have_pending=1;m->pending_sequence=meta_sequence;m->pending_length=length;if(length)memcpy(m->pending,uvc,length);return 0;}
   }
   return 0;
 }
@@ -208,16 +239,18 @@ static void capture_close(struct capture *c) {
   if (xioctl(c->fd, VIDIOC_REQBUFS, &req)) cleanup_failed = 1;
   if (c->have_format && xioctl(c->fd, VIDIOC_S_FMT, &c->previous_format)) cleanup_failed = 1;
   if (c->have_rate && xioctl(c->fd, VIDIOC_S_PARM, &c->previous_rate)) cleanup_failed = 1;
-  fprintf(stderr, "CLOSED: stream stopped, buffers released, prior format/rate restored (any ioctl error fails cleanup)\n");
+  fprintf(stderr, "CLOSED ep=%u: stream stopped, buffers released, prior format/rate restored (any ioctl error fails cleanup)\n", c->ep);
   close(c->fd);
   c->fd = -1;
 }
-static int capture_open(struct capture *c, const char *node, const char *metanode, unsigned endpoint, uint32_t fourcc, unsigned fps) {
+static int capture_open(struct capture *c, const char *node, const char *metanode, unsigned ep, uint32_t fourcc, unsigned fps, unsigned width, unsigned height) {
   memset(c, 0, sizeof(*c));
   c->fd = -1;c->meta.fd=-1;
-  c->fd = node_open(node, endpoint ? "2:0" : "0:0");
+  static const char *const video_keys[3] = {"0:0", "2:0", "4:0"};
+  static const char *const meta_keys[3] = {"0:1", "2:1", "4:1"};
+  c->fd = node_open(node, ep < 3 ? video_keys[ep] : "0:0");
   if (c->fd < 0) { perror("open video device"); return -1; }
-  if (!getenv("PIKA_BROKER")) fprintf(stderr, "OPEN %s verified Pika 2bc5:0c0b\n", node);
+  if (!getenv("PIKA_BROKER")) fprintf(stderr, "OPEN %s verified Creality scanner\n", node);
   struct v4l2_capability cap = {0};
   if (xioctl(c->fd, VIDIOC_QUERYCAP, &cap) < 0)
     return -1;
@@ -232,8 +265,8 @@ static int capture_open(struct capture *c, const char *node, const char *metanod
   if (!c->have_format || !c->have_rate) return -1;
   struct v4l2_format fmt = {0};
   fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  fmt.fmt.pix.width = 1280;
-  fmt.fmt.pix.height = 960;
+  fmt.fmt.pix.width = width;
+  fmt.fmt.pix.height = height;
   fmt.fmt.pix.pixelformat = fourcc;
   fmt.fmt.pix.field = V4L2_FIELD_NONE;
   if (xioctl(c->fd, VIDIOC_S_FMT, &fmt) < 0) return -1;
@@ -241,10 +274,10 @@ static int capture_open(struct capture *c, const char *node, const char *metanod
           fmt.fmt.pix.width, fmt.fmt.pix.height, (char *)&fmt.fmt.pix.pixelformat,
           fmt.fmt.pix.bytesperline, fmt.fmt.pix.sizeimage);
   c->compressed = fourcc == V4L2_PIX_FMT_MJPEG;
-  c->frame_bytes = BYTES * (fourcc == V4L2_PIX_FMT_YUYV ? 2 : 1);
-  if (fmt.fmt.pix.width != 1280 || fmt.fmt.pix.height != 960 ||
-      fmt.fmt.pix.pixelformat != fourcc || fmt.fmt.pix.sizeimage > BYTES * 3 ||
-      (!c->compressed && fmt.fmt.pix.bytesperline != (unsigned)(1280 * (fourcc == V4L2_PIX_FMT_YUYV ? 2 : 1)))) {
+  c->frame_bytes = c->compressed ? width * height * 3 : fmt.fmt.pix.sizeimage;
+  if (fmt.fmt.pix.width != width || fmt.fmt.pix.height != height ||
+      fmt.fmt.pix.pixelformat != fourcc || fmt.fmt.pix.sizeimage > MAX_BYTES ||
+      (!c->compressed && (!fmt.fmt.pix.sizeimage || fmt.fmt.pix.bytesperline < width))) {
     fprintf(stderr, "Unsupported negotiated format\n"); return -1;
   }
   struct v4l2_streamparm sp = {0};
@@ -256,10 +289,10 @@ static int capture_open(struct capture *c, const char *node, const char *metanod
       sp.parm.capture.timeperframe.denominator != fps)
     return -1;
   struct v4l2_requestbuffers req = {0};
-  req.count = 4;
+  req.count = 16;
   req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   req.memory = V4L2_MEMORY_MMAP;
-  if (xioctl(c->fd, VIDIOC_REQBUFS, &req) < 0 || !req.count || req.count > 4)
+  if (xioctl(c->fd, VIDIOC_REQBUFS, &req) < 0 || !req.count || req.count > 16)
     return -1;
   c->count = req.count;
   for (unsigned i = 0; i < c->count; i++) {
@@ -275,15 +308,15 @@ static int capture_open(struct capture *c, const char *node, const char *metanod
     if (c->maps[i] == MAP_FAILED || xioctl(c->fd, VIDIOC_QBUF, &b) < 0)
       return -1;
   }
-  if(metadata_open(&c->meta,metanode,endpoint?"2:1":"0:1"))return -1;
+  if(metadata_open(&c->meta,metanode,ep<3?meta_keys[ep]:"0:1"))return -1;
   enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   if (xioctl(c->fd, VIDIOC_STREAMON, &type) < 0)
     return -1;
-  fprintf(stderr, "STREAMON: %s 1280x960 %.4s %ufps raw physical buffers\n", node, (char *)&fourcc, fps);
+  fprintf(stderr, "STREAMON: %s %ux%u %.4s %ufps raw physical buffers\n", node, width, height, (char *)&fourcc, fps);
   c->streaming = 1;
   return 0;
 }
-static int capture_frame(struct capture *c, unsigned char *out, uint32_t *header, unsigned char *meta) {
+static int capture_frame(struct capture *c, unsigned char *out, uint32_t *header, unsigned char *meta, unsigned node_count) {
   struct pollfd p = {.fd = c->fd, .events = POLLIN};
   int r;
   do {
@@ -298,9 +331,9 @@ static int capture_frame(struct capture *c, unsigned char *out, uint32_t *header
   b.memory = V4L2_MEMORY_MMAP;
   if (xioctl(c->fd, VIDIOC_DQBUF, &b) < 0)
     return -1;
-  if (b.sequence < 5 || !(b.sequence % 120)) fprintf(stderr, "DQBUF: sequence=%u bytes=%u flags=0x%x timestamp=%ld.%06ld\n",
-          b.sequence, b.bytesused, b.flags, (long)b.timestamp.tv_sec, (long)b.timestamp.tv_usec);
-  int ok = b.index < c->count && (c->compressed ? b.bytesused > 0 && b.bytesused <= BYTES * 3 : b.bytesused == c->frame_bytes) &&
+  if (b.sequence < 5 || !(b.sequence % 120)) fprintf(stderr, "DQBUF ep=%u: sequence=%u bytes=%u flags=0x%x timestamp=%ld.%06ld\n",
+          c->ep, b.sequence, b.bytesused, b.flags, (long)b.timestamp.tv_sec, (long)b.timestamp.tv_usec);
+  int ok = b.index < c->count && (c->compressed ? b.bytesused > 0 && b.bytesused <= MAX_BYTES : b.bytesused == c->frame_bytes) &&
            b.bytesused <= c->lengths[b.index] &&
            !(b.flags & V4L2_BUF_FLAG_ERROR);
   if (ok) {
@@ -309,10 +342,33 @@ static int capture_frame(struct capture *c, unsigned char *out, uint32_t *header
     header[1] = b.bytesused; header[2] = b.sequence; header[3] = b.flags;
     header[4] = us; header[5] = us >> 32;
   }
+  uint32_t seq = b.sequence, bytes = b.bytesused, flags = b.flags;
   if (xioctl(c->fd, VIDIOC_QBUF, &b) < 0)
     return -1;
-  if(ok)header[6]=metadata_frame(&c->meta,header[2],meta);
-  return ok ? 0 : -1;
+  if (!ok) {
+    metadata_drain(&c->meta, c->ep);
+    if (c->skipped_logged++ < 5)
+      fprintf(stderr, "CAPTURE SKIP ep=%u: bad/short frame seq=%u bytes=%u flags=0x%x\n", c->ep, seq, bytes, flags);
+    return 1;
+  }
+  header[6]=metadata_frame(&c->meta,header[2],meta,c->ep,node_count);
+  if(node_count==3&&header[6]<=12){
+    uint64_t now_us=((uint64_t)header[5]<<32)|header[4];
+    uint32_t pts=(uint32_t)now_us;
+    unsigned char hdr_flags=header[6]==12?(meta[1]|0x8c):0x8c;
+    if(header[6]<12){
+      if(shared_meta&&shared_meta->have_scr[c->ep]){
+        memcpy(meta+6,shared_meta->scr[c->ep],6);
+      }else{
+        memset(meta+6,0,6);
+        if(c->ep==0)meta[6]=0xa2;
+      }
+    }
+    meta[0]=12; meta[1]=hdr_flags;
+    memcpy(meta+2,&pts,4);
+    header[6]=12;
+  }
+  return 0;
 }
 
 /* Authenticated private protocol v1. Setup: token[64], magic/endpoint/fourcc/fps
@@ -321,29 +377,35 @@ static int capture_frame(struct capture *c, unsigned char *out, uint32_t *header
  * 'S': stop, restore original format/rate, reply errno and close connection.
  * Both camera endpoints can stream concurrently in separate child processes.
  */
-static void client(int sock, const char **nodes) {
-  char token[64], expected[64] = {0}; uint32_t req[4], status = 0;
+static void client(int sock, const char **nodes, unsigned node_count) {
+  char token[64], expected[64] = {0}; uint32_t req[6], status = 0;
   const char *secret = getenv("PIKA_CAMERA_TOKEN");
   if (!secret || strlen(secret) >= sizeof(expected)) return;
   strcpy(expected, secret);
   if (all(sock, token, 64, 0) || memcmp(token, expected, 64) || all(sock, req, sizeof(req), 0)) return;
-  if (req[0] != 0x314b4950 || req[1] > 1 ||
-      (req[2] != V4L2_PIX_FMT_MJPEG && req[2] != (req[1] ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_GREY) && !(req[1] && (req[2] == V4L2_PIX_FMT_NV12 || req[2] == V4L2_PIX_FMT_BGR24))) ||
-      !req[3] || req[3] > (req[1] ? 60 : 120)) return;
-  char lockname[32]; snprintf(lockname, sizeof(lockname), "frame-endpoint-%u.lock", req[1]);
+  unsigned ep = req[1], width = req[4], height = req[5];
+  int is_color = (node_count == 3) ? (ep == 2) : (ep == 1);
+  if (req[0] != 0x314b4950 || ep >= node_count || !width || !height || width > 1920 || height > 1080 ||
+      (req[2] != V4L2_PIX_FMT_MJPEG && req[2] != (is_color ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_GREY) &&
+       !(!is_color && req[2] == v4l2_fourcc('Y','1','0',' ')) &&
+       !(is_color && (req[2] == V4L2_PIX_FMT_NV12 || req[2] == V4L2_PIX_FMT_BGR24))) ||
+      !req[3] || req[3] > (is_color ? 60u : 120u)) return;
+  char lockname[32]; snprintf(lockname, sizeof(lockname), "frame-endpoint-%u.lock", ep);
   int lockfd = open(lockname, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB)) {
     status = EBUSY; all(sock, &status, 4, 1); if (lockfd >= 0) close(lockfd); return;
   }
-  int convert_nv12=req[1]&&req[2]==V4L2_PIX_FMT_NV12;
-  int convert_rgb=req[1]&&req[2]==V4L2_PIX_FMT_BGR24;
-  int convert_color=convert_nv12||convert_rgb;
+  int convert_nv12 = is_color && req[2] == V4L2_PIX_FMT_NV12;
+  int convert_rgb = is_color && req[2] == V4L2_PIX_FMT_BGR24;
+  int convert_color = convert_nv12 || convert_rgb;
+  const char *meta_env = ep == 0 ? "PIKA_METADATA_0" : ep == 1 ? "PIKA_METADATA_1" : "PIKA_METADATA_2";
   struct capture c = {.fd = -1};
-  if (capture_open(&c, nodes[req[1]], getenv(req[1]?"PIKA_METADATA_1":"PIKA_METADATA_0"), req[1], convert_color?V4L2_PIX_FMT_MJPEG:req[2], req[3])) status = errno ? errno : EIO;
+  if (capture_open(&c, nodes[ep], getenv(meta_env), ep, convert_color ? V4L2_PIX_FMT_MJPEG : req[2], req[3], width, height)) status = errno ? errno : EIO;
+  c.ep = ep;
   if (!all(sock, &status, 4, 1) && !status) {
-    unsigned char *pixels = malloc(BYTES * 3);
-    unsigned char *converted = convert_color?malloc(BYTES*3):NULL;
-    unsigned char *argb = convert_rgb?malloc(BYTES*4):NULL;
+    unsigned char *pixels = malloc(MAX_BYTES);
+    unsigned char *converted = convert_color ? malloc(width * height * 3) : NULL;
+    unsigned char *argb = convert_rgb ? malloc(width * height * 4) : NULL;
     if(convert_rgb)fprintf(stderr,"COLOR CONVERSION: real MJPEG decoded to BGR24; original UVC metadata preserved\n");
     if(convert_nv12)fprintf(stderr,"COLOR CONVERSION: real MJPEG decoded to NV12; original UVC metadata preserved\n");
     char op;
@@ -354,18 +416,29 @@ static void client(int sock, const char **nodes) {
       }
       if (op != 'N') break;
       uint32_t h[8] = {0};unsigned char meta[256]={0};
-      for(unsigned skipped=0;skipped<8;skipped++){
-        if(capture_frame(&c,pixels,h,meta)){h[0]=errno?errno:EIO;break;}
-        if(h[6])break;
-      }
-      if(!h[0]&&!h[6]){h[0]=ENODATA;fprintf(stderr,"No paired UVC metadata after 8 frames\n");}
       unsigned char *output=pixels;
-      if(!h[0]&&convert_color){
-        int width=0,height=0;
-        if(MJPGSize(pixels,h[1],&width,&height)||width!=1280||height!=960||
-           (convert_rgb?(MJPGToARGB(pixels,h[1],argb,1280*4,1280,960,1280,960)||ARGBToRGB24(argb,1280*4,converted,1280*3,1280,960)):MJPGToNV12(pixels,h[1],converted,1280,converted+BYTES,1280,1280,960,1280,960))){
-          h[0]=EILSEQ;fprintf(stderr,"MJPEG color conversion failed\n");
-        }else {h[1]=convert_rgb?BYTES*3:BYTES*3/2;output=converted;}
+      unsigned max_skips=node_count==3?64:8;
+      for(unsigned skipped=0;skipped<max_skips;skipped++){
+        memset(h,0,sizeof(h));
+        int cr=capture_frame(&c,pixels,h,meta,node_count);
+        if(cr<0){h[0]=errno?errno:EIO;break;}
+        if(cr>0)continue;
+        if(node_count==2&&!h[6]){h[1]=0;continue;}
+        if(convert_color){
+          int mw=0,mh=0;
+          if(MJPGSize(pixels,h[1],&mw,&mh)||(unsigned)mw!=width||(unsigned)mh!=height||
+             (convert_rgb?(MJPGToARGB(pixels,h[1],argb,width*4,width,height,width,height)||ARGBToRGB24(argb,width*4,converted,width*3,width,height)):MJPGToNV12(pixels,h[1],converted,width,converted+width*height,width,width,height,width,height))){
+            if(node_count==2){h[0]=EILSEQ;fprintf(stderr,"MJPEG color conversion failed\n");break;}
+            fprintf(stderr,"MJPEG skip ep=%u corrupt frame seq=%u bytes=%u\n",c.ep,h[2],h[1]);
+            h[1]=0;continue;
+          }
+          h[1]=convert_rgb?width*height*3:width*height*3/2;output=converted;
+        }
+        break;
+      }
+      if(!h[0]&&!h[1]){
+        h[0]=node_count==2?ENODATA:ETIMEDOUT;
+        fprintf(stderr,node_count==2?"No paired UVC metadata after 8 frames\n":"No valid frame after 64 skips\n");
       }
       if (all(sock, h, sizeof(h), 1) || h[0] || all(sock, output, h[1], 1) || all(sock,meta,h[6],1)) break;
     }
@@ -374,10 +447,13 @@ static void client(int sock, const char **nodes) {
   capture_close(&c); close(lockfd);
 }
 int main(int argc, char **argv) {
-  if (argc != 3 || !pika_node(argv[1]) || !pika_node(argv[2])) return 2;
+  if ((argc != 3 && argc != 4) || !pika_node(argv[1]) || !pika_node(argv[2]) || (argc == 4 && !pika_node(argv[3]))) return 2;
+  unsigned node_count = (unsigned)(argc - 1);
   const char *port = getenv("PIKA_CAMERA_PORT"); char *end;
   long number = port ? strtol(port, &end, 10) : 0;
   if (!number || *end || number < 1024 || number > 65535) return 2;
+  shared_meta = mmap(NULL, sizeof(*shared_meta), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (shared_meta == MAP_FAILED) return 2;
   struct sigaction sa = {.sa_handler = stop_handler};
   sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL); signal(SIGPIPE, SIG_IGN);
   int listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), yes = 1;
@@ -401,7 +477,7 @@ int main(int argc, char **argv) {
     unsigned i; for (i = 0; i < 8 && children[i]; i++);
     if (i == 8) { close(sock); continue; }
     pid_t pid = fork();
-    if (!pid) { close(listener); cleanup_failed = 0; client(sock, (const char **)&argv[1]); close(sock); _exit(cleanup_failed ? 3 : 0); }
+    if (!pid) { close(listener); cleanup_failed = 0; client(sock, (const char **)&argv[1], node_count); close(sock); _exit(cleanup_failed ? 3 : 0); }
     if (pid > 0) children[i] = pid;
     close(sock);
   }

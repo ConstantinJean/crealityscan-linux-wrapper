@@ -2,7 +2,7 @@ import json,os,subprocess,tempfile
 from pathlib import Path
 from common import ROOT,dependencies,digest
 
-NAMES=['pikacam.dll','mf.dll','sdk-proxy-stub.dll','usb-opencl.so','dgg-device-memory.so','v4l2-helper','sdk-frame-helper','bridge-probe.exe','real-frame-probe.exe','sdk-connect-probe.exe','control-probe.exe','opencl-probe.exe','graphics-probe.exe']
+NAMES=['pikacam.dll','mf.dll','sdk-proxy-stub.dll','usb-opencl.so','dgg-device-memory.so','v4l2-helper','sdk-frame-helper','bridge-probe.exe','real-frame-probe.exe','sdk-connect-probe.exe','control-probe.exe','opencl-probe.exe','graphics-probe.exe','diag-stub.exe']
 # Release builds link libyuv/libjpeg statically: distributions name libyuv differently.
 PORTABLE_YUV=['-Wl,-Bstatic','-lyuv','-ljpeg','-Wl,-Bdynamic','-lstdc++','-lm']
 
@@ -15,14 +15,15 @@ def build(c,portable=False):
         tmp=Path(temp)
         flags=['--target=x86_64-w64-mingw32','-D__WINE__','-D__MSVCRT__','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-fno-stack-protector','-isystem',runner/'include/wine/msvcrt','-isystem',runner/'include/wine/windows']
         libs=[runner/'lib/wine/x86_64-windows'/('lib'+n+'.a')for n in ('kernel32','ucrtbase','mfplat','mfuuid','uuid','ole32','ws2_32','strmiids','setupapi','cfgmgr32','hid')]
-        for name in ('bridge','probe','real-frame-probe','sdk-connect-probe','control-probe','sdk-proxy'):
+        for name in ('bridge','probe','real-frame-probe','sdk-connect-probe','control-probe','sdk-proxy','diag-stub'):
             run(['clang',*flags,'-c',src/(name+'.c'),'-o',tmp/(name+'.obj')])
         for dll,obj,definition in [('pikacam','bridge','pikacam'),('mf','bridge','mf-proxy')]:
             run(['lld-link','/dll','/noentry','/nodefaultlib','/def:'+str(src/(definition+'.def')),'/out:'+str(tmp/(dll+'.dll')),tmp/(obj+'.obj'),*libs])
         # No exports: setup copies the installed SDK's export table into it (scripts/pe_exports.py).
         run(['lld-link','/dll','/entry:DllMain','/nodefaultlib','/out:'+str(tmp/'sdk-proxy-stub.dll'),tmp/'sdk-proxy.obj',*libs])
-        for obj,name in [('probe','bridge-probe'),('real-frame-probe','real-frame-probe'),('sdk-connect-probe','sdk-connect-probe'),('control-probe','control-probe')]:
-            run(['lld-link','/subsystem:console','/entry:mainCRTStartup','/nodefaultlib','/out:'+str(tmp/(name+'.exe')),tmp/(obj+'.obj'),*libs,runner/'lib/wine/x86_64-windows/libmfreadwrite.a'])
+        for obj,name in [('probe','bridge-probe'),('real-frame-probe','real-frame-probe'),('sdk-connect-probe','sdk-connect-probe'),('control-probe','control-probe'),('diag-stub','diag-stub')]:
+            extra_libs=[runner/'lib/wine/x86_64-windows/libshell32.a'] if name=='diag-stub' else [runner/'lib/wine/x86_64-windows/libmfreadwrite.a']
+            run(['lld-link','/subsystem:console','/entry:mainCRTStartup','/nodefaultlib','/out:'+str(tmp/(name+'.exe')),tmp/(obj+'.obj'),*libs,*extra_libs])
         for name in ('v4l2-helper','sdk-frame-helper'):
             yuv=(PORTABLE_YUV if portable else ['-lyuv']) if name=='sdk-frame-helper' else []
             run(['gcc','-O2','-Wall','-Wextra','-Werror',src/(name+'.c'),'-o',tmp/name,*yuv])

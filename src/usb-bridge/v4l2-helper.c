@@ -83,7 +83,8 @@ static int pika_node(const char *node) {
       f = fopen(file, "r");
       if (!f)
         return 0;
-      ok = fgets(s, sizeof(s), f) && strtoul(s, NULL, 16) == 0x0c0b;
+      unsigned long pid = strtoul(s, NULL, 16);
+      ok = fgets(s, sizeof(s), f) && (pid == 0x0c0b || pid == 0x069c);
       fclose(f);
       return ok;
     }

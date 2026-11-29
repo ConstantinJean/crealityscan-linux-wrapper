@@ -14,6 +14,7 @@
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static __typeof__(&clCreateBuffer) create_buffer;
+static __typeof__(&clGetPlatformInfo) platform_info;
 static __typeof__(&clGetContextInfo) context_info;
 static __typeof__(&clGetDeviceInfo) device_info;
 static int enabled;
@@ -21,6 +22,7 @@ static void initialize(void) {
     void *lib = dlopen("libOpenCL.so.1", RTLD_NOW | RTLD_LOCAL);
     if (lib) {
         create_buffer = (__typeof__(create_buffer))dlsym(lib, "clCreateBuffer");
+        platform_info = (__typeof__(platform_info))dlsym(lib, "clGetPlatformInfo");
         context_info = (__typeof__(context_info))dlsym(lib, "clGetContextInfo");
         device_info = (__typeof__(device_info))dlsym(lib, "clGetDeviceInfo");
     }
@@ -29,6 +31,47 @@ static void initialize(void) {
     const char *guard = getenv("CREALITY_PREFIX_GUARD");
     enabled = opt && !strcmp(opt, "1") && prefix && guard &&
         !strcmp(prefix, guard);
+}
+static cl_int replace_vendor_str(const char *replacement, size_t size, void *value, size_t *ret) {
+    size_t len = strlen(replacement) + 1;
+    if (ret) *ret = len;
+    if (value) {
+        if (size < len) return CL_INVALID_VALUE;
+        memcpy(value, replacement, len);
+    }
+    return CL_SUCCESS;
+}
+cl_int clGetPlatformInfo(cl_platform_id platform, cl_platform_info param_name,
+                         size_t param_value_size, void *param_value,
+                         size_t *param_value_size_ret) {
+    pthread_once(&once, initialize);
+    if (!platform_info) return CL_INVALID_OPERATION;
+    if (enabled && param_name == CL_PLATFORM_VENDOR) {
+        char buf[256] = {0};
+        if (platform_info(platform, CL_PLATFORM_VENDOR, sizeof(buf), buf, NULL) == CL_SUCCESS &&
+            !strcmp(buf, "Mesa/X.org")) {
+            return replace_vendor_str("Advanced Micro Devices, Inc.",
+                                      param_value_size, param_value, param_value_size_ret);
+        }
+    }
+    return platform_info(platform, param_name, param_value_size, param_value, param_value_size_ret);
+}
+cl_int clGetDeviceInfo(cl_device_id device, cl_device_info param_name,
+                       size_t param_value_size, void *param_value,
+                       size_t *param_value_size_ret) {
+    pthread_once(&once, initialize);
+    if (!device_info) return CL_INVALID_OPERATION;
+    if (enabled && param_name == CL_DEVICE_VENDOR) {
+        char buf[256] = {0};
+        cl_uint vendor = 0;
+        if (device_info(device, CL_DEVICE_VENDOR, sizeof(buf), buf, NULL) == CL_SUCCESS &&
+            device_info(device, CL_DEVICE_VENDOR_ID, sizeof(vendor), &vendor, NULL) == CL_SUCCESS &&
+            vendor == 0x1002 && strcmp(buf, "Advanced Micro Devices, Inc.")) {
+            return replace_vendor_str("Advanced Micro Devices, Inc.",
+                                      param_value_size, param_value, param_value_size_ret);
+        }
+    }
+    return device_info(device, param_name, param_value_size, param_value, param_value_size_ret);
 }
 static int target_context(cl_context context) {
     cl_device_id device;
@@ -41,7 +84,7 @@ static int target_context(cl_context context) {
         !device_info(device, CL_DEVICE_VENDOR_ID, sizeof(vendor), &vendor, NULL) &&
         vendor == 0x1002 &&
         !device_info(device, CL_DEVICE_NAME, sizeof(name), name, NULL) &&
-        (!strcmp(name, "gfx1030") || strstr(name, "6800 XT"));
+        (!strcmp(name, "gfx1030") || strstr(name, "6800 XT") || strstr(name, "tahiti") || strstr(name, "HD 7900"));
 }
 cl_mem clCreateBuffer(cl_context context, cl_mem_flags flags, size_t size,
                       void *host, cl_int *error) {

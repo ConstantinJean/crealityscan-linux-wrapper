@@ -24,11 +24,16 @@ static HRESULT WINAPI reader_set_current(IMFSourceReaderEx*p,DWORD i,DWORD*reser
  bridge_reader*r=reader_from(p);camera*c=from_source(r->source);GUID subtype;
  /* Decode RGB in the native helper so the real UVC metadata remains attached.
   * Wine's RGB transform discards that metadata, breaking sensor synchronization. */
- if(t&&c->endpoint&&SUCCEEDED(IMFMediaType_GetGUID(t,&MF_MT_SUBTYPE,&subtype))&&IsEqualGUID(&subtype,&MFVideoFormat_RGB24)){
+ if(t&&sdk_is_color(c->endpoint)&&SUCCEEDED(IMFMediaType_GetGUID(t,&MF_MT_SUBTYPE,&subtype))&&IsEqualGUID(&subtype,&MFVideoFormat_RGB24)){
+  UINT64 frame_size=0;
+  DWORD w=WIDTH,h=HEIGHT;
+  if(SUCCEEDED(IMFMediaType_GetUINT64(t,&MF_MT_FRAME_SIZE,&frame_size))&&frame_size){
+   w=(DWORD)(frame_size>>32);h=(DWORD)frame_size;
+  }
   IMFMediaType*rgb=NULL;HRESULT hr=MFCreateMediaType(&rgb);
   if(SUCCEEDED(hr))hr=IMFMediaType_CopyAllItems(t,(IMFAttributes*)rgb);
-  if(SUCCEEDED(hr))hr=IMFMediaType_SetUINT32(rgb,&MF_MT_DEFAULT_STRIDE,WIDTH*3);
-  if(SUCCEEDED(hr))hr=IMFMediaType_SetUINT32(rgb,&MF_MT_SAMPLE_SIZE,FRAME_BYTES*3);
+  if(SUCCEEDED(hr))hr=IMFMediaType_SetUINT32(rgb,&MF_MT_DEFAULT_STRIDE,w*3);
+  if(SUCCEEDED(hr))hr=IMFMediaType_SetUINT32(rgb,&MF_MT_SAMPLE_SIZE,w*h*3);
   if(SUCCEEDED(hr))hr=pin_descriptor(c->sd,rgb);
   if(SUCCEEDED(hr))hr=IMFSourceReader_SetCurrentMediaType(r->real,i,reserved,rgb);
   if(rgb)IMFMediaType_Release(rgb);return hr;

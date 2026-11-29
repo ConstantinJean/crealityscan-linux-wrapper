@@ -37,12 +37,15 @@ static void stream_test(P lib,P sensorlist){
  void (*dels)(P,P*)=api(lib,"ob_delete_sensor");
  frame_data=api(lib,"ob_frame_data");frame_size=api(lib,"ob_frame_data_size");
  frame_time=api(lib,"ob_frame_time_stamp_us");delete_frame=api(lib,"ob_delete_frame");
- I color_format=5;char rgbtest[8];if(GetEnvironmentVariableA("PIKA_STREAM_RGB",rgbtest,sizeof(rgbtest)))color_format=22;
+ I color_format=5;char rgbtest[8],pidbuf[16]={0};
+ I is_ferret=GetEnvironmentVariableA("PIKA_USB_PID",pidbuf,sizeof(pidbuf))==4&&pidbuf[0]=='0'&&pidbuf[1]=='6'&&pidbuf[2]=='9'&&pidbuf[3]=='c';
+ if(GetEnvironmentVariableA("PIKA_STREAM_RGB",rgbtest,sizeof(rgbtest))||is_ferret)color_format=22;
  P sensors[3]={0},lists[3]={0},pr[3]={0},e=0;I types[3]={2,6,7};
  for(U i=0;i<3;i++){
   sensors[i]=get(sensorlist,types[i],&e);check("stream sensor",e);
   lists[i]=profiles(sensors[i],&e);check("stream profiles",e);
-  pr[i]=profile(lists[i],1280,960,i?9:color_format,i?60:30,&e);check("stream select Y8/MJPG",e);
+  U w=1280,h=is_ferret?(i?800:720):960,rate=is_ferret?20:(i?60:30);
+  pr[i]=profile(lists[i],w,h,i?9:color_format,rate,&e);check("stream select Y8/MJPG",e);
  }
  for(U cycle=0;cycle<2;cycle++){
   for(U i=0;i<3;i++){frame_counts[i]=frame_bad[i]=0;last_times[i]=0;
@@ -60,4 +63,46 @@ static void stream_test(P lib,P sensorlist){
  }
  for(U i=0;i<3;i++){delp(pr[i],&e);check("delete profile",e);delpl(lists[i],&e);check("delete profiles",e);dels(sensors[i],&e);check("delete sensor",e);}
  out("PASSED: three real SDK camera streams, including stop/restart. App preview/scanning still requires validation.\r\n");
+}
+static void pipeline_test(P lib,P dev){
+ void (*sw)(P,const char*,P*)=api(lib,"ob_device_switch_depth_work_mode_by_name");
+ P (*mkpipe)(P,P*)=api(lib,"ob_create_pipeline_with_device");
+ void (*delpipe)(P,P*)=api(lib,"ob_delete_pipeline");
+ P (*mkcfg)(P*)=api(lib,"ob_create_config");
+ void (*delcfg)(P,P*)=api(lib,"ob_delete_config");
+ P (*plist)(P,I,P*)=api(lib,"ob_pipeline_get_stream_profile_list");
+ P (*vprof)(P,U,U,I,U,P*)=api(lib,"ob_stream_profile_list_get_video_stream_profile");
+ void (*enable)(P,P,P*)=api(lib,"ob_config_enable_stream");
+ void (*sync)(P,P*)=api(lib,"ob_pipeline_enable_frame_sync");
+ void (*pstart)(P,P,P*)=api(lib,"ob_pipeline_start_with_config");
+ void (*pstop)(P,P*)=api(lib,"ob_pipeline_stop");
+ P (*waitfs)(P,U,P*)=api(lib,"ob_pipeline_wait_for_frameset");
+ U (*fscount)(P,P*)=api(lib,"ob_frameset_frame_count");
+ void (*delp)(P,P*)=api(lib,"ob_delete_stream_profile");
+ void (*delpl)(P,P*)=api(lib,"ob_delete_stream_profile_list");
+ delete_frame=api(lib,"ob_delete_frame");
+ P e=0;
+ sw(dev,"In_scene Calibration",&e);if(e){out("WARN switchDepthWorkMode: ");out(message(e));out("\r\n");e=0;}
+ P pipe=mkpipe(dev,&e);check("create pipeline",e);
+ P cfg=mkcfg(&e);check("create config",e);
+ I types[3]={2,6,7},fmts[3]={22,9,9};U hs[3]={720,800,800};
+ for(U i=0;i<3;i++){
+  P pl=plist(pipe,types[i],&e);check("pipeline profiles",e);
+  P pr=vprof(pl,1280,hs[i],fmts[i],20,&e);check("pipeline profile",e);
+  enable(cfg,pr,&e);check("enable stream",e);
+  delp(pr,&e);check("del profile",e);delpl(pl,&e);check("del profiles",e);
+ }
+ sync(pipe,&e);check("enable frame sync",e);
+ for(U cycle=0;cycle<2;cycle++){
+  out("PIPELINE START cycle=");num(cycle);out("\r\n");
+  pstart(pipe,cfg,&e);check("pipeline start",e);
+  U sets=0,full_sets=0,t0=GetTickCount();
+  while(GetTickCount()-t0<6000){
+   P fs=waitfs(pipe,100,&e);if(e){e=0;continue;}
+   if(fs){sets++;U fc=fscount(fs,&e);e=0;if(fc>=3)full_sets++;delete_frame(fs,&e);e=0;}
+  }
+  pstop(pipe,&e);check("pipeline stop",e);
+  out("PIPELINE STOP cycle=");num(cycle);out(" sets=");num(sets);out(" full3=");num(full_sets);out("\r\n");
+ }
+ delcfg(cfg,&e);check("del config",e);delpipe(pipe,&e);check("del pipeline",e);
 }

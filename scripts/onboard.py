@@ -109,9 +109,10 @@ def desktop_entry(config, folder=None, icon='scanner'):
 def udev_rule_installed():
     for folder in (Path('/etc/udev/rules.d'), Path('/usr/lib/udev/rules.d'), Path('/lib/udev/rules.d')):
         try:
-            if any('2bc5' in p.read_text(errors='replace') and '0c0b' in p.read_text(errors='replace')
-                   for p in folder.glob('*.rules')):
-                return True
+            for p in folder.glob('*.rules'):
+                txt = p.read_text(errors='replace')
+                if '2bc5' in txt and ('0c0b' in txt or '069c' in txt):
+                    return True
         except OSError:
             continue
     return False

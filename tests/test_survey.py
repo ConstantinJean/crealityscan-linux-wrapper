@@ -49,6 +49,31 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(survey.other_scanners(self.root), ['Sermoon S1 (USB 2bc5:0abc)'])
         self.assertIn('No Creality', survey.report(Path(tempfile.mkdtemp()), self.root, self.root))
 
+    def test_other_scanners_excludes_ferret_se(self):
+        self.device('1-5', '2bc5', '069c', 'Creality', 'CR-Scan Ferret', xu=True)
+        self.assertEqual(survey.other_scanners(self.root), ['Sermoon S1 (USB 2bc5:0abc)'])
+
+    def test_usb_prepare_ferret_se_three_endpoints(self):
+        hub = self.root.parent/'usb-hub'; dev = hub/'1-5'; dev.mkdir(parents=True)
+        (hub/'maxchild').write_text('4\n')
+        for key, value in (('idVendor', '2bc5'), ('idProduct', '069c'), ('manufacturer', 'Creality'),
+                           ('product', 'CR-Scan Ferret'), ('serial', 'FERRET123'), ('bcdDevice', '0001'), ('devnum', '7')):
+            (dev/key).write_text(value + '\n')
+        (dev/'descriptors').write_bytes(bytes([18, 1]) + bytes(16))
+        nodes = {'0:0': '/dev/video2', '0:1': '/dev/video3', '2:0': '/dev/video4', '2:1': '/dev/video5', '4:0': '/dev/video6', '4:1': '/dev/video7'}
+        c = {'data_dir': self.root.parent}
+        quiet = SimpleNamespace(returncode=1)
+        with patch('usb.discover', return_value=[{'serial': 'FERRET123', 'usb_path': str(dev), 'pid': '069c', 'nodes': nodes}]), \
+             patch('usb.subprocess.run', return_value=quiet), \
+             patch('usb.os.access', return_value=True):
+            env, required, lock = usb.prepare(c)
+            lock.close()
+        self.assertEqual(env['PIKA_USB_PID'], '069c')
+        self.assertEqual(env['PIKA_ENDPOINT_COUNT'], '3')
+        self.assertEqual(env['PIKA_NODE_2'], '/dev/video6')
+        self.assertEqual(env['PIKA_METADATA_2'], '/dev/video7')
+        self.assertEqual(required, ['/dev/video2', '/dev/video3', '/dev/video4', '/dev/video5', '/dev/video6', '/dev/video7'])
+
     def test_launch_explains_unsupported_scanner(self):
         c = {'data_dir': self.root.parent}
         quiet = SimpleNamespace(returncode=1)

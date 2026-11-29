@@ -74,6 +74,8 @@ def install(c):
     for name in ('mf.dll','pikacam.dll'):stateio.copy_file(ROOT/'build'/name,app/name)
     stateio.copy_file(c['runner']/'lib/wine/x86_64-windows/mf.dll',app/'mfstock.dll')
     with stateio.open_file(sdk,'replace') as f:f.write(proxy)
+    diag_exe=app/'Diagnostics/CrealityScan.Diagnostics.exe'
+    if diag_exe.is_file():stateio.copy_file(ROOT/'build/diag-stub.exe',diag_exe,replace=True)
     for name in LOCK['dxvk']:stateio.copy_file(c['dxvk_dir']/name,app/name,replace=True)
     diag=prefix/'drive_c/diagnostics';stateio.ensure_directory(diag)
     for name in hashes:

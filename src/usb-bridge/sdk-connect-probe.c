@@ -109,6 +109,7 @@ void mainCRTStartup(void){
      }
    }
    if(GetEnvironmentVariableA("PIKA_STREAM_TEST",net_ip,sizeof(net_ip)))stream_test(lib,sensors);
+   if(GetEnvironmentVariableA("PIKA_PIPELINE_TEST",net_ip,sizeof(net_ip)))pipeline_test(lib,dev);
    delsensors(sensors,&e);check("delete sensors",e);delinfo(info,&e);check("delete info",e);deldev(dev,&e);check("delete device",e);
    out("PASSED: SDK device open, physical identity and sensor enumeration.\r\n");
  }

@@ -19,9 +19,10 @@ def prepare(c):
                                      'Run "python3 scripts/creality.py survey" and share its output in a hardware report so support can be looked into.')
         raise RuntimeError('No Creality Pika found over USB. Connect it and try again; see docs/USB.md if it is connected.')
     if len(ds)>1:raise RuntimeError('More than one Pika is connected; set scanner_serial in the config to choose one')
-    d=ds[0];nodes=d['nodes'];parent=Path(d['usb_path']);serial=d['serial']
+    d=ds[0];nodes=d['nodes'];parent=Path(d['usb_path']);serial=d['serial'];pid=d.get('pid','0c0b')
     if not re.fullmatch('[A-Za-z0-9_-]{1,64}',serial):raise RuntimeError('Unexpected serial syntax')
-    required=[nodes[k]for k in ('0:0','0:1','2:0','2:1')]
+    keys=('0:0','0:1','2:0','2:1','4:0','4:1') if pid=='069c' else ('0:0','0:1','2:0','2:1')
+    required=[nodes[k]for k in keys]
     owners=subprocess.run(['fuser',*required],capture_output=True)
     if owners.returncode!=1:raise RuntimeError('Scanner camera endpoints are busy or ownership could not be checked')
     hid=[str(Path('/dev')/p.name)for p in Path('/sys/class/hidraw').glob('*')if parent in (p/'device').resolve().parents]
@@ -30,10 +31,13 @@ def prepare(c):
     e={'PIKA_CAMERA_BACKEND':'v4l2','PIKA_SDK_IDENTITY':'1','PIKA_CAMERA_TOKEN':secrets.token_hex(24),
        'PIKA_CONTROL_PORT':'38574','PIKA_CAMERA_PORT':'38573','PIKA_NODE_0':nodes['0:0'],'PIKA_NODE_1':nodes['2:0'],
        'PIKA_METADATA_0':nodes['0:1'],'PIKA_METADATA_1':nodes['2:1'],
+       'PIKA_USB_PID':pid,'PIKA_ENDPOINT_COUNT':'3' if pid=='069c' else '2',
        'PIKA_USB_SERIAL':serial,'PIKA_USB_REVISION':str(int((parent/'bcdDevice').read_text(),16)),
        'PIKA_USB_HUB':hub.name,'PIKA_USB_PORT':str(int(parent.name.split('.')[-1]if '.'in parent.name else parent.name.split('-')[-1])),
        'PIKA_USB_PORTS':(hub/'maxchild').read_text().strip(),'PIKA_USB_DESCRIPTOR':raw[:18].hex(),
        'PIKA_USB_CONFIG':raw[18:].hex(),'PIKA_USB_ADDRESS':(parent/'devnum').read_text().strip()}
+    if pid=='069c':
+        e['PIKA_NODE_2']=nodes['4:0'];e['PIKA_METADATA_2']=nodes['4:1']
     strings={raw[14]:(parent/'manufacturer').read_text().strip(),raw[15]:(parent/'product').read_text().strip(),raw[16]:serial}
     pos=18
     while pos+2<=len(raw)and raw[pos]:

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 RUNTIME_ROOT=Path('/run/creality-source')
 LOCK=json.loads((ROOT/'config/versions.lock.json').read_text())
-ENV_KEYS={'OCL_ICD_VENDORS','RUSTICL_ENABLE','ROCR_VISIBLE_DEVICES','DRI_PRIME','DXVK_FILTER_DEVICE_NAME','HSA_ENABLE_SDMA',
+ENV_KEYS={'OCL_ICD_VENDORS','RUSTICL_ENABLE','AMD_DEBUG','ROCR_VISIBLE_DEVICES','DRI_PRIME','DXVK_FILTER_DEVICE_NAME','HSA_ENABLE_SDMA',
           '__NV_PRIME_RENDER_OFFLOAD','__GLX_VENDOR_LIBRARY_NAME'}
 def digest(p):
     with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -82,7 +82,7 @@ def environment(c,log,backend='disabled'):
     e={'PATH':'/usr/bin:/bin','WINEPREFIX':str(c['prefix']),'WINEARCH':'win64',
        'CREALITY_PREFIX_GUARD':str(c['prefix']),'CREALITY_GPU_NAME':c['gpu_name'],
        'WINEDLLOVERRIDES':'opencl=b;winemenubuilder.exe=d;msvcp140,msvcp140_1,vcruntime140,vcruntime140_1,concrt140=n,b;d3d11,dxgi=n;mf=n;mfstock=b,n;OrbbecSDK=n',
-       'WINEDEBUG':'-all','WINEFSYNC':'1','PROTON_NO_NTSYNC':'1','HSA_ENABLE_SDMA':'0',
+       'WINEDEBUG':os.environ.get('CREALITY_WINEDEBUG','-all'),'WINEFSYNC':'1','PROTON_NO_NTSYNC':'1','HSA_ENABLE_SDMA':'0',
        'PIKA_CAMERA_BACKEND':backend,'PIKA_CAPTURE_OUTPUT':str(log),'DXVK_LOG_PATH':str(log)}
     e.update(c.get('environment',{}))
     preload=[]

@@ -39,7 +39,7 @@ typedef struct camera {
   IAMVideoProcAmp procctl;
   LONG refs;
   CRITICAL_SECTION lock, io_lock;
-  DWORD fourcc, capacity, fps;
+  DWORD fourcc, capacity, fps, width, height;
   IMFMediaEventQueue *source_events, *stream_events;
   IMFPresentationDescriptor *pd;
   IMFStreamDescriptor *sd;
@@ -87,6 +87,16 @@ static BOOL sdk_mode(void) {
   char value[8];
   return backend_is("v4l2") && GetEnvironmentVariableA("PIKA_SDK_IDENTITY", value, sizeof(value)) && !strcmp(value, "1");
 }
+static unsigned sdk_pid(void) {
+  char pid[16] = {0};
+  return GetEnvironmentVariableA("PIKA_USB_PID", pid, sizeof(pid)) && !strcmp(pid, "069c") ? 0x069cu : 0x0c0bu;
+}
+static unsigned sdk_endpoint_count(void) {
+  return sdk_pid() == 0x069cu ? 3u : 2u;
+}
+static BOOL sdk_is_color(unsigned endpoint) {
+  return endpoint == sdk_endpoint_count() - 1u;
+}
 static HRESULT endpoint_link(unsigned endpoint, WCHAR *out, unsigned capacity) {
   if (!sdk_mode()) {
     const WCHAR *v = backend_is("synthetic") ? synthetic_link : physical_link;
@@ -97,11 +107,11 @@ static HRESULT endpoint_link(unsigned endpoint, WCHAR *out, unsigned capacity) {
   WCHAR serial[128], revision[16];
   if (!GetEnvironmentVariableW(L"PIKA_USB_SERIAL", serial, 128) ||
       !GetEnvironmentVariableW(L"PIKA_USB_REVISION", revision, 16)) return E_ACCESSDENIED;
-  if (endpoint > 1 || capacity < 256) return E_INVALIDARG;
+  if (endpoint >= sdk_endpoint_count() || capacity < 256) return E_INVALIDARG;
   /* Virtual MF link derived from measured physical VID/PID, interface, revision
    * and serial. This is not an assertion that Wine created a PnP camera node. */
-  swprintf(out, capacity, L"\\\\?\\usb#vid_2bc5&pid_0c0b&mi_%02u#%ls&%ls&0&0&0#{e5323777-f976-4f5b-9b55-b94699c46e44}\\global",
-           endpoint * 2, revision, serial);
+  swprintf(out, capacity, L"\\\\?\\usb#vid_2bc5&pid_%04x&mi_%02u#%ls&%ls&0&0&0#{e5323777-f976-4f5b-9b55-b94699c46e44}\\global",
+           sdk_pid(), endpoint * 2, revision, serial);
   return S_OK;
 }
 
@@ -242,7 +252,7 @@ static void clear_tokens(camera *c) {
       IUnknown_Release(t);
   }
 }
-static BOOL sdk_profile(unsigned endpoint, REFGUID subtype, UINT64 rate, DWORD *fourcc, DWORD *capacity);
+static BOOL sdk_profile(unsigned endpoint, REFGUID subtype, UINT64 size, UINT64 rate, DWORD *fourcc, DWORD *capacity);
 static void sdk_close(camera *c);
 static HRESULT WINAPI source_start(IMFMediaSource *p,
                                    IMFPresentationDescriptor *pd,
@@ -281,9 +291,9 @@ static HRESULT WINAPI source_start(IMFMediaSource *p,
   if (FAILED(hr))
     return hr;
   DWORD fourcc=0,capacity=FRAME_BYTES;
-  if (!selected || size != (((UINT64)WIDTH << 32) | HEIGHT) ||
-      (sdk_mode() ? !sdk_profile(c->endpoint,&subtype,rate,&fourcc,&capacity) :
-       !IsEqualGUID(&subtype,&MFVideoFormat_L8) || rate != (((UINT64)60 << 32)|1)))
+  if (!selected ||
+      (sdk_mode() ? !sdk_profile(c->endpoint,&subtype,size,rate,&fourcc,&capacity) :
+       size != (((UINT64)WIDTH << 32) | HEIGHT) || !IsEqualGUID(&subtype,&MFVideoFormat_L8) || rate != (((UINT64)60 << 32)|1)))
     return MF_E_INVALIDMEDIATYPE;
   EnterCriticalSection(&c->lock);
   if (c->shutdown) {
@@ -291,7 +301,7 @@ static HRESULT WINAPI source_start(IMFMediaSource *p,
     return MF_E_SHUTDOWN;
   }
   if(FAILED(c->terminal_error)){HRESULT error=c->terminal_error;LeaveCriticalSection(&c->lock);return error;}
-  c->fourcc=fourcc;c->capacity=capacity;c->fps=rate>>32;
+  c->fourcc=fourcc;c->capacity=capacity;c->fps=rate>>32;c->width=(DWORD)(size>>32);c->height=(DWORD)size;
   LOG("start endpoint=%u subtype=%08lx fps=%lu capacity=%lu",c->endpoint,subtype.Data1,c->fps,c->capacity);
   c->running = TRUE;
   IMFMediaEventQueue_QueueEventParamUnk(
@@ -463,11 +473,11 @@ static DWORD WINAPI worker(void *arg) {
         hr = IMFSample_SetUnknown(sample, &MFSampleExtension_Token, token);
       EnterCriticalSection(&c->lock);
       if (!c->shutdown && c->running && c->generation == generation) {
-        if (SUCCEEDED(hr))
+        if (SUCCEEDED(hr)) {
           IMFMediaEventQueue_QueueEventParamUnk(c->stream_events, MEMediaSample,
                                                 &GUID_NULL, S_OK,
                                                 (IUnknown *)sample);
-        else {
+        } else {
           LOG("frame delivery failed: 0x%08lx; terminating stream", hr);
           c->terminal_error=hr;
           c->running = FALSE;
@@ -547,40 +557,99 @@ static HRESULT new_source(unsigned endpoint, IMFMediaSource **out) {
   c->physical = backend_is("v4l2");
   InitializeCriticalSection(&c->lock);
   InitializeCriticalSection(&c->io_lock);
-  c->capacity=FRAME_BYTES;c->fps=60;
+  c->capacity=FRAME_BYTES;c->fps=60;c->width=WIDTH;c->height=HEIGHT;
   InterlockedIncrement(&live_sources);
-  IMFMediaType *types[32]={0};
+  IMFMediaType *types[128]={0};
   IMFMediaTypeHandler *handler=NULL;
   HRESULT hr=MFCreateEventQueue(&c->source_events);
   if(SUCCEEDED(hr))hr=MFCreateEventQueue(&c->stream_events);
-  unsigned rate_count=sdk_mode() ? (endpoint ? sizeof(rgb_rates)/sizeof(*rgb_rates) : sizeof(ir_rates)/sizeof(*ir_rates)) : 1;
-  const unsigned *rates=endpoint ? rgb_rates : ir_rates;
-  unsigned count=rate_count*(sdk_mode()?(endpoint?4:2):1);
+  unsigned count=0;
 #define SET(call) if(SUCCEEDED(hr)) hr=(call)
-  for(unsigned i=0;i<count&&SUCCEEDED(hr);i++) {
-    BOOL mjpg=sdk_mode()&&i>=rate_count&&i<2*rate_count;
-    BOOL nv12=sdk_mode()&&endpoint&&i>=2*rate_count&&i<3*rate_count;
-    BOOL rgb=sdk_mode()&&endpoint&&i>=3*rate_count;
-    const GUID *subtype=rgb?&MFVideoFormat_RGB24:nv12?&MFVideoFormat_NV12:mjpg?&MFVideoFormat_MJPG:sdk_mode()?(endpoint?&MFVideoFormat_YUY2:&sdk_y8):&MFVideoFormat_L8;
-    unsigned fps=sdk_mode()?rates[i%rate_count]:60;
-    DWORD bytes=rgb?FRAME_BYTES*3:nv12?FRAME_BYTES*3/2:FRAME_BYTES*(sdk_mode()&&endpoint?2:1);
-    SET(MFCreateMediaType(&types[i]));
-    IMFMediaType *type=types[i];
+  if (!sdk_mode()) {
+    count = 1;
+    SET(MFCreateMediaType(&types[0]));
+    IMFMediaType *type=types[0];
     SET(IMFMediaType_SetGUID(type,&MF_MT_MAJOR_TYPE,&MFMediaType_Video));
-    SET(IMFMediaType_SetGUID(type,&MF_MT_SUBTYPE,subtype));
+    SET(IMFMediaType_SetGUID(type,&MF_MT_SUBTYPE,&MFVideoFormat_L8));
     SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_SIZE,((UINT64)WIDTH<<32)|HEIGHT));
-    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE,((UINT64)fps<<32)|1));
-    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MIN,((UINT64)fps<<32)|1));
-    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MAX,((UINT64)fps<<32)|1));
+    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE,((UINT64)60<<32)|1));
+    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MIN,((UINT64)60<<32)|1));
+    SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MAX,((UINT64)60<<32)|1));
     SET(IMFMediaType_SetUINT64(type,&MF_MT_PIXEL_ASPECT_RATIO,((UINT64)1<<32)|1));
     SET(IMFMediaType_SetUINT32(type,&MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
-    SET(IMFMediaType_SetUINT32(type,&MF_MT_SAMPLE_SIZE,mjpg?FRAME_BYTES*3:bytes));
-    if(!mjpg)SET(IMFMediaType_SetUINT32(type,&MF_MT_DEFAULT_STRIDE,nv12?WIDTH:bytes/HEIGHT));
+    SET(IMFMediaType_SetUINT32(type,&MF_MT_SAMPLE_SIZE,FRAME_BYTES));
+    SET(IMFMediaType_SetUINT32(type,&MF_MT_DEFAULT_STRIDE,WIDTH));
     SET(IMFMediaType_SetUINT32(type,&MF_MT_ALL_SAMPLES_INDEPENDENT,TRUE));
-    SET(IMFMediaType_SetUINT32(type,&MF_MT_FIXED_SIZE_SAMPLES,!mjpg));
+    SET(IMFMediaType_SetUINT32(type,&MF_MT_FIXED_SIZE_SAMPLES,TRUE));
+  } else if (sdk_pid() == 0x069c) {
+    BOOL is_color = sdk_is_color(endpoint);
+    static const DWORD ir_sizes[][2] = {{1280,800},{640,400},{800,600},{320,200}};
+    static const DWORD rgb_sizes[][2] = {{1920,1080},{1280,800},{1280,960},{1280,720},{640,480}};
+    const DWORD (*sizes)[2] = is_color ? rgb_sizes : ir_sizes;
+    unsigned n_sizes = is_color ? sizeof(rgb_sizes)/sizeof(*rgb_sizes) : sizeof(ir_sizes)/sizeof(*ir_sizes);
+    const GUID *ir_subs[] = {&sdk_y10, &sdk_y8, &MFVideoFormat_MJPG};
+    const GUID *rgb_subs[] = {&MFVideoFormat_MJPG, &MFVideoFormat_YUY2, &MFVideoFormat_NV12, &MFVideoFormat_RGB24};
+    const GUID **subs = is_color ? rgb_subs : ir_subs;
+    unsigned n_subs = is_color ? 4u : 3u;
+    unsigned n_rates = sizeof(ferret_rates)/sizeof(*ferret_rates);
+    for (unsigned si=0; si<n_sizes && count<128 && SUCCEEDED(hr); si++) {
+      DWORD w=sizes[si][0], h=sizes[si][1], px=w*h;
+      for (unsigned fi=0; fi<n_subs && count<128 && SUCCEEDED(hr); fi++) {
+        const GUID *subtype=subs[fi];
+        BOOL mjpg=IsEqualGUID(subtype,&MFVideoFormat_MJPG);
+        BOOL nv12=IsEqualGUID(subtype,&MFVideoFormat_NV12);
+        BOOL rgb=IsEqualGUID(subtype,&MFVideoFormat_RGB24);
+        BOOL y10=IsEqualGUID(subtype,&sdk_y10);
+        BOOL yuy2=IsEqualGUID(subtype,&MFVideoFormat_YUY2);
+        DWORD bytes=rgb?px*3:nv12?px*3/2:(yuy2||y10)?px*2:px;
+        for (unsigned ri=0; ri<n_rates && count<128 && SUCCEEDED(hr); ri++) {
+          unsigned fps=ferret_rates[ri];
+          SET(MFCreateMediaType(&types[count]));
+          IMFMediaType *type=types[count++];
+          SET(IMFMediaType_SetGUID(type,&MF_MT_MAJOR_TYPE,&MFMediaType_Video));
+          SET(IMFMediaType_SetGUID(type,&MF_MT_SUBTYPE,subtype));
+          SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_SIZE,((UINT64)w<<32)|h));
+          SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE,((UINT64)fps<<32)|1));
+          SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MIN,((UINT64)fps<<32)|1));
+          SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MAX,((UINT64)fps<<32)|1));
+          SET(IMFMediaType_SetUINT64(type,&MF_MT_PIXEL_ASPECT_RATIO,((UINT64)1<<32)|1));
+          SET(IMFMediaType_SetUINT32(type,&MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
+          SET(IMFMediaType_SetUINT32(type,&MF_MT_SAMPLE_SIZE,mjpg?px*3:bytes));
+          if(!mjpg)SET(IMFMediaType_SetUINT32(type,&MF_MT_DEFAULT_STRIDE,nv12?w:bytes/h));
+          SET(IMFMediaType_SetUINT32(type,&MF_MT_ALL_SAMPLES_INDEPENDENT,TRUE));
+          SET(IMFMediaType_SetUINT32(type,&MF_MT_FIXED_SIZE_SAMPLES,!mjpg));
+        }
+      }
+    }
+  } else {
+    unsigned rate_count=endpoint ? sizeof(rgb_rates)/sizeof(*rgb_rates) : sizeof(ir_rates)/sizeof(*ir_rates);
+    const unsigned *rates=endpoint ? rgb_rates : ir_rates;
+    count=rate_count*(endpoint?4:2);
+    for(unsigned i=0;i<count&&SUCCEEDED(hr);i++) {
+      BOOL mjpg=i>=rate_count&&i<2*rate_count;
+      BOOL nv12=endpoint&&i>=2*rate_count&&i<3*rate_count;
+      BOOL rgb=endpoint&&i>=3*rate_count;
+      const GUID *subtype=rgb?&MFVideoFormat_RGB24:nv12?&MFVideoFormat_NV12:mjpg?&MFVideoFormat_MJPG:(endpoint?&MFVideoFormat_YUY2:&sdk_y8);
+      unsigned fps=rates[i%rate_count];
+      DWORD bytes=rgb?FRAME_BYTES*3:nv12?FRAME_BYTES*3/2:FRAME_BYTES*(endpoint?2:1);
+      SET(MFCreateMediaType(&types[i]));
+      IMFMediaType *type=types[i];
+      SET(IMFMediaType_SetGUID(type,&MF_MT_MAJOR_TYPE,&MFMediaType_Video));
+      SET(IMFMediaType_SetGUID(type,&MF_MT_SUBTYPE,subtype));
+      SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_SIZE,((UINT64)WIDTH<<32)|HEIGHT));
+      SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE,((UINT64)fps<<32)|1));
+      SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MIN,((UINT64)fps<<32)|1));
+      SET(IMFMediaType_SetUINT64(type,&MF_MT_FRAME_RATE_RANGE_MAX,((UINT64)fps<<32)|1));
+      SET(IMFMediaType_SetUINT64(type,&MF_MT_PIXEL_ASPECT_RATIO,((UINT64)1<<32)|1));
+      SET(IMFMediaType_SetUINT32(type,&MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
+      SET(IMFMediaType_SetUINT32(type,&MF_MT_SAMPLE_SIZE,mjpg?FRAME_BYTES*3:bytes));
+      if(!mjpg)SET(IMFMediaType_SetUINT32(type,&MF_MT_DEFAULT_STRIDE,nv12?WIDTH:bytes/HEIGHT));
+      SET(IMFMediaType_SetUINT32(type,&MF_MT_ALL_SAMPLES_INDEPENDENT,TRUE));
+      SET(IMFMediaType_SetUINT32(type,&MF_MT_FIXED_SIZE_SAMPLES,!mjpg));
+    }
   }
   SET(MFCreateStreamDescriptor(0,count,types,&c->sd));
-  if(sdk_mode()&&endpoint)SET(wrap_descriptor(&c->sd));
+  if(sdk_mode()&&sdk_is_color(endpoint))SET(wrap_descriptor(&c->sd));
   SET(IMFStreamDescriptor_GetMediaTypeHandler(c->sd,&handler));
   SET(IMFMediaTypeHandler_SetCurrentMediaType(handler,types[0]));
   SET(MFCreatePresentationDescriptor(1,&c->sd,&c->pd));
@@ -602,7 +671,7 @@ static HRESULT new_source(unsigned endpoint, IMFMediaSource **out) {
     return hr;
   }
   *out = &c->source;
-  LOG("created %s source", sdk_mode()?"Pika USB SDK":c->physical ? "V4L2 prototype" : "SYNTHETIC TEST");
+  LOG("created %s source endpoint=%u", sdk_mode()?"Pika USB SDK":c->physical ? "V4L2 prototype" : "SYNTHETIC TEST", endpoint);
   return S_OK;
 }
 static HRESULT WINAPI activation_qi(IMFActivate *p, REFIID iid, void **out) {
@@ -701,7 +770,7 @@ HRESULT WINAPI MFEnumDeviceSources(IMFAttributes *attrs, IMFActivate ***out,
     if (category.Data1==0x24e552d7 && category.Data2==0x6523 && category.Data3==0x47f7) return S_OK;
   }
   install_device_tree();
-  unsigned n = sdk_mode() ? 2 : 1;
+  unsigned n = sdk_mode() ? sdk_endpoint_count() : 1;
   *out = CoTaskMemAlloc(n * sizeof(**out));
   if (!*out) return E_OUTOFMEMORY;
   for (unsigned i = 0; i < n; i++) {
@@ -717,9 +786,16 @@ HRESULT WINAPI MFEnumDeviceSources(IMFAttributes *attrs, IMFActivate ***out,
     SET(endpoint_link(i, link, 512));
     SET(IMFAttributes_SetGUID(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
                               &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID));
-    SET(IMFAttributes_SetString(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
-        sdk_mode() ? (i ? L"Creality Pika RGB Camera" : L"Creality Pika Depth Camera") :
-        (backend_is("synthetic") ? L"SYNTHETIC TEST CAMERA - NOT PIKA" : L"EXPERIMENTAL V4L2 endpoint - not SDK-ready")));
+    const WCHAR *fname = L"EXPERIMENTAL V4L2 endpoint - not SDK-ready";
+    if (sdk_mode()) {
+      if (sdk_pid() == 0x069c)
+        fname = i == 0 ? L"Creality Ferret Depth Camera" : i == 1 ? L"Creality Ferret IR Camera" : L"Creality Ferret RGB Camera";
+      else
+        fname = i ? L"Creality Pika RGB Camera" : L"Creality Pika Depth Camera";
+    } else if (backend_is("synthetic")) {
+      fname = L"SYNTHETIC TEST CAMERA - NOT PIKA";
+    }
+    SET(IMFAttributes_SetString(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, fname));
     SET(IMFAttributes_SetString(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, link));
     if (FAILED(hr)) { activation_release(&a->iface); break; }
     (*out)[i] = &a->iface;
@@ -751,7 +827,7 @@ HRESULT WINAPI MFCreateDeviceSource(IMFAttributes *attrs,
       512, NULL);
   if (FAILED(hr))
     return hr;
-  for (unsigned i = 0; i < (sdk_mode() ? 2u : 1u); i++) {
+  for (unsigned i = 0; i < (sdk_mode() ? sdk_endpoint_count() : 1u); i++) {
     WCHAR expected[512];
     hr = endpoint_link(i, expected, 512);
     if (FAILED(hr)) return hr;

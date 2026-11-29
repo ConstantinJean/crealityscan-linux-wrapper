@@ -12,7 +12,7 @@ class Xu(C.Structure):
                 ('size', C.c_ushort), ('data', C.c_void_p)]
 
 
-def discover():
+def discover(pids=('0c0b', '069c')):
     devices = {}
     for entry in Path('/sys/class/video4linux').glob('video*'):
         interface = (entry/'device').resolve()
@@ -20,14 +20,17 @@ def discover():
             interface = interface.parent
         parent = interface.parent
         try:
-            if (parent/'idVendor').read_text().strip() != '2bc5' or (parent/'idProduct').read_text().strip() != '0c0b':
+            if (parent/'idVendor').read_text().strip() != '2bc5':
+                continue
+            pid = (parent/'idProduct').read_text().strip()
+            if pid not in pids:
                 continue
             serial = (parent/'serial').read_text().strip()
             if bytes.fromhex('a15157a5c5f35e4a8d5a6854b8fa2716') not in (parent/'descriptors').read_bytes():
-                raise RuntimeError('Pika XU descriptor differs from verified hardware')
-            d = devices.setdefault(str(parent), {'serial': serial, 'usb_path': str(parent), 'nodes': {}})
+                raise RuntimeError('Scanner XU descriptor differs from verified hardware')
+            d = devices.setdefault(str(parent), {'serial': serial, 'usb_path': str(parent), 'pid': pid, 'nodes': {}})
             key = f"{int((interface/'bInterfaceNumber').read_text(),16)}:{int((entry/'index').read_text())}"
-            if key in d['nodes']: raise RuntimeError('Duplicate Pika endpoint')
+            if key in d['nodes']: raise RuntimeError('Duplicate scanner endpoint')
             d['nodes'][key] = '/dev/'+entry.name
         except FileNotFoundError:
             continue

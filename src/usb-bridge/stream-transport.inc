@@ -1,19 +1,34 @@
 /* SDK mode uses raw, negotiated per-endpoint streams. All Winsock lifetime
  * management shares the process-lifetime control reference. No synthetic data. */
 static const GUID sdk_y8={0x20203859,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+static const GUID sdk_y10={0x20303159,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
 static const unsigned ir_rates[] = {120,110,100,90,80,70,60,50,40,30,20,15,10};
 static const unsigned rgb_rates[] = {60,50,40,30,20,15,10,5};
-static BOOL sdk_profile(unsigned endpoint, REFGUID subtype, UINT64 rate, DWORD *fourcc, DWORD *capacity) {
-  if (endpoint > 1 || (DWORD)rate != 1) return FALSE;
-  unsigned fps = rate >> 32, n = endpoint ? sizeof(rgb_rates)/sizeof(*rgb_rates) : sizeof(ir_rates)/sizeof(*ir_rates);
-  const unsigned *rates = endpoint ? rgb_rates : ir_rates;
+static const unsigned ferret_rates[] = {30,20,15,13,12,10,5};
+static BOOL sdk_valid_size(unsigned endpoint, DWORD w, DWORD h) {
+  if (sdk_pid() != 0x069c) return w == WIDTH && h == HEIGHT;
+  if (!sdk_is_color(endpoint))
+    return (w==1280&&h==800)||(w==640&&h==400)||(w==320&&h==200)||(w==800&&h==600);
+  return (w==1920&&h==1080)||(w==1280&&h==800)||(w==1280&&h==960)||(w==1280&&h==720)||(w==640&&h==480)||(w==640&&h==360)||(w==320&&h==240);
+}
+static BOOL sdk_profile(unsigned endpoint, REFGUID subtype, UINT64 size, UINT64 rate, DWORD *fourcc, DWORD *capacity) {
+  unsigned ep_count = sdk_endpoint_count();
+  if (endpoint >= ep_count || (DWORD)rate != 1) return FALSE;
+  DWORD w = (DWORD)(size >> 32), h = (DWORD)size;
+  if (!sdk_valid_size(endpoint, w, h)) return FALSE;
+  BOOL is_color = sdk_is_color(endpoint);
+  unsigned fps = rate >> 32;
+  const unsigned *rates = sdk_pid()==0x069c ? ferret_rates : (is_color ? rgb_rates : ir_rates);
+  unsigned n = sdk_pid()==0x069c ? sizeof(ferret_rates)/sizeof(*ferret_rates) : (is_color ? sizeof(rgb_rates)/sizeof(*rgb_rates) : sizeof(ir_rates)/sizeof(*ir_rates));
   BOOL valid = FALSE; for (unsigned i=0;i<n;i++) if (rates[i] == fps) valid = TRUE;
   if (!valid) return FALSE;
-  if (IsEqualGUID(subtype,&MFVideoFormat_MJPG)) { *fourcc=0x47504a4d; *capacity=FRAME_BYTES*3; }
-  else if (endpoint && IsEqualGUID(subtype,&MFVideoFormat_RGB24)) { *fourcc=0x33524742; *capacity=FRAME_BYTES*3; }
-  else if (endpoint && IsEqualGUID(subtype,&MFVideoFormat_NV12)) { *fourcc=0x3231564e; *capacity=FRAME_BYTES*3/2; }
-  else if (endpoint && IsEqualGUID(subtype,&MFVideoFormat_YUY2)) { *fourcc=0x56595559; *capacity=FRAME_BYTES*2; }
-  else if (!endpoint && IsEqualGUID(subtype,&sdk_y8)) { *fourcc=0x59455247; *capacity=FRAME_BYTES; }
+  DWORD pixels = w * h;
+  if (IsEqualGUID(subtype,&MFVideoFormat_MJPG)) { *fourcc=0x47504a4d; *capacity=pixels*3; }
+  else if (is_color && IsEqualGUID(subtype,&MFVideoFormat_RGB24)) { *fourcc=0x33524742; *capacity=pixels*3; }
+  else if (is_color && IsEqualGUID(subtype,&MFVideoFormat_NV12)) { *fourcc=0x3231564e; *capacity=pixels*3/2; }
+  else if (is_color && IsEqualGUID(subtype,&MFVideoFormat_YUY2)) { *fourcc=0x56595559; *capacity=pixels*2; }
+  else if (!is_color && IsEqualGUID(subtype,&sdk_y8)) { *fourcc=0x59455247; *capacity=pixels; }
+  else if (!is_color && sdk_pid()==0x069c && IsEqualGUID(subtype,&sdk_y10)) { *fourcc=0x20303159; *capacity=pixels*2; }
   else return FALSE;
   return TRUE;
 }
@@ -42,7 +57,7 @@ static HRESULT sdk_frame(camera *c, BYTE *data, DWORD *length, ULONGLONG *timest
     struct sockaddr_in addr={0};addr.sin_family=AF_INET;addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);addr.sin_port=htons((unsigned short)atoi(port));
     if(!bridge_connect(c->socket,&addr))goto done;
     int nodelay=1;setsockopt(c->socket,IPPROTO_TCP,TCP_NODELAY,(char*)&nodelay,sizeof(nodelay));
-    DWORD req[4]={0x314b4950,c->endpoint,c->fourcc,c->fps},status=0;
+    DWORD req[6]={0x314b4950,c->endpoint,c->fourcc,c->fps,c->width,c->height},status=0;
     if(!control_transfer(c->socket,token,64,TRUE)||!control_transfer(c->socket,req,sizeof(req),TRUE)||
        !control_transfer(c->socket,&status,4,FALSE)||status){LOG("stream setup endpoint=%u error=%lu",c->endpoint,status);goto done;}
   }
@@ -53,7 +68,7 @@ static HRESULT sdk_frame(camera *c, BYTE *data, DWORD *length, ULONGLONG *timest
   if(h[6]&&!control_transfer(c->socket,metadata,h[6],FALSE))goto done;
   *metadata_len=h[6];
   *length=h[1];*timestamp=(((ULONGLONG)h[5]<<32)|h[4])*10;
-  if(h[2]<3||!(h[2]%120))LOG("native frame endpoint=%u sequence=%lu bytes=%lu timestamp100ns=%llu",c->endpoint,h[2],h[1],*timestamp);
+  if(h[2]<3||!(h[2]%20))LOG("native frame endpoint=%u sequence=%lu bytes=%lu timestamp100ns=%llu",c->endpoint,h[2],h[1],*timestamp);
   hr=S_OK;
 done:
   if(FAILED(hr)&&c->socket!=INVALID_SOCKET){closesocket(c->socket);c->socket=INVALID_SOCKET;}
