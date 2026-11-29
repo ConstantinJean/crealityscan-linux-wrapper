@@ -15,10 +15,10 @@ def prepare(c):
     if not ds:
         from survey import other_scanners
         others=other_scanners()
-        if others:raise RuntimeError(f'Found {", ".join(others)}, but only the Creality Pika is supported over USB so far. '
+        if others:raise RuntimeError(f'Found {", ".join(others)}, which is not supported over USB yet (supported: Creality Pika 2bc5:0c0b, CR-Scan Ferret SE 2bc5:069c). '
                                      'Run "python3 scripts/creality.py survey" and share its output in a hardware report so support can be looked into.')
-        raise RuntimeError('No Creality Pika found over USB. Connect it and try again; see docs/USB.md if it is connected.')
-    if len(ds)>1:raise RuntimeError('More than one Pika is connected; set scanner_serial in the config to choose one')
+        raise RuntimeError('No supported Creality scanner found over USB. Connect it and try again; see docs/USB.md if it is connected.')
+    if len(ds)>1:raise RuntimeError('More than one supported Creality scanner is connected; set scanner_serial in the config to choose one')
     d=ds[0];nodes=d['nodes'];parent=Path(d['usb_path']);serial=d['serial'];pid=d.get('pid','0c0b')
     if not re.fullmatch('[A-Za-z0-9_-]{1,64}',serial):raise RuntimeError('Unexpected serial syntax')
     keys=('0:0','0:1','2:0','2:1','4:0','4:1') if pid=='069c' else ('0:0','0:1','2:0','2:1')

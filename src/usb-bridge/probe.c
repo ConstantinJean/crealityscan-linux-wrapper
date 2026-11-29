@@ -259,6 +259,6 @@ void mainCRTStartup(void) {
   MFShutdown();
   CoUninitialize();
   fprintf(stderr, "PASS synthetic Media Foundation source-reader pipeline. "
-                  "Physical Pika NOT TESTED.\n");
+                  "Physical scanner NOT TESTED.\n");
   ExitProcess(0);
 }

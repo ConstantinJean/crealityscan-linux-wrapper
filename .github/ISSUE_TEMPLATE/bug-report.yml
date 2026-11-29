@@ -25,7 +25,7 @@ body:
     id: scanner
     attributes:
       label: Scanner model
-      placeholder: e.g. Creality Pika
+      placeholder: e.g. Creality Pika, CR-Scan Ferret SE
   - type: dropdown
     id: connection
     attributes:

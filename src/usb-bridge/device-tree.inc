@@ -313,7 +313,7 @@ static void install_device_tree(void) {
    }
   }
  }
- installed=TRUE;LOG("installed %u process-local SDK device-tree API mappings for physical Pika",total);
+ installed=TRUE;LOG("installed %u process-local SDK device-tree API mappings for physical scanner",total);
 }
 
 void WINAPI PikaBridgePrepareSDK(void) { install_device_tree(); }

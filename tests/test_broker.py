@@ -16,6 +16,7 @@ class BrokerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.node = self.root/'video4'; self.node.write_bytes(b'camera')
+        self.node2 = self.root/'video6'; self.node2.write_bytes(b'color!')
         self.calls = 0
 
     def discover(self):
@@ -23,7 +24,7 @@ class BrokerTests(unittest.TestCase):
         self.calls += 1
         if self.calls <= 2:
             return []
-        return [{'serial': 'SER1', 'nodes': {'0:0': str(self.node)}}]
+        return [{'serial': 'SER1', 'nodes': {'0:0': str(self.node), '4:0': str(self.node2)}}]
 
     def start(self, serial='SER1'):
         sock = self.root/'b.sock'
@@ -45,6 +46,14 @@ class BrokerTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertGreaterEqual(self.calls, 3)
+
+    def test_passes_third_endpoint_descriptor_for_ferret_se(self):
+        sock = self.start()
+        fd = pika_broker.request_fd(sock, '4:0')
+        try:
+            self.assertEqual(os.read(fd, 6), b'color!')
+        finally:
+            os.close(fd)
 
     def test_refuses_unknown_endpoint_and_other_scanner(self):
         sock = self.start()

@@ -97,7 +97,7 @@ def desktop_entry(config, folder=None, icon='scanner'):
     command = [python, ROOT/'scripts/creality.py', '--config', Path(config).resolve(), 'launch', '--mode', 'usb']
     path.write_text('\n'.join([
         '[Desktop Entry]', 'Type=Application', 'Name=CrealityScan',
-        'Comment=3D scanning with the Creality Pika (CrealityScan in a Linux sandbox)',
+        'Comment=3D scanning with supported Creality scanners (CrealityScan in a Linux sandbox)',
         'Exec=' + ' '.join(desktop_quote(a) for a in command),
         'Icon=' + str(icon), 'Terminal=false', 'StartupNotify=true', 'StartupWMClass=crealityscan.exe', 'SingleMainWindow=true',
         'Categories=Graphics;3DGraphics;', 'Actions=offline;', '',

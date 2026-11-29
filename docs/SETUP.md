@@ -203,7 +203,7 @@ Wi-Fi mode; `false` keeps every session offline. See SECURITY.md. Calibration
 downloads the calibration board's data from Creality, so it fails offline;
 scanning itself works offline.
 
-Use one command at a time. USB mode discovers the actual Pika endpoints and
+Use one command at a time. USB mode discovers the actual scanner endpoints and
 serial, verifies access/ownership, and starts private helper processes. Its
 network namespace is isolated, so it cannot silently fall back to Wi-Fi.
 See [USB.md](USB.md) for permissions and cross-checkout locking.

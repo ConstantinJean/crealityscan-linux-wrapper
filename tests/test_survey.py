@@ -74,11 +74,32 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(env['PIKA_METADATA_2'], '/dev/video7')
         self.assertEqual(required, ['/dev/video2', '/dev/video3', '/dev/video4', '/dev/video5', '/dev/video6', '/dev/video7'])
 
+    def test_usb_prepare_pika_two_endpoints(self):
+        hub = self.root.parent/'usb-hub'; dev = hub/'1-2'; dev.mkdir(parents=True)
+        (hub/'maxchild').write_text('4\n')
+        for key, value in (('idVendor', '2bc5'), ('idProduct', '0c0b'), ('manufacturer', 'Creality'),
+                           ('product', 'Creality Pika'), ('serial', 'PIKA123'), ('bcdDevice', '0419'), ('devnum', '5')):
+            (dev/key).write_text(value + '\n')
+        (dev/'descriptors').write_bytes(bytes([18, 1]) + bytes(16))
+        nodes = {'0:0': '/dev/video2', '0:1': '/dev/video3', '2:0': '/dev/video4', '2:1': '/dev/video5'}
+        c = {'data_dir': self.root.parent}
+        quiet = SimpleNamespace(returncode=1)
+        with patch('usb.discover', return_value=[{'serial': 'PIKA123', 'usb_path': str(dev), 'pid': '0c0b', 'nodes': nodes}]), \
+             patch('usb.subprocess.run', return_value=quiet), \
+             patch('usb.os.access', return_value=True):
+            env, required, lock = usb.prepare(c)
+            lock.close()
+        self.assertEqual(env['PIKA_USB_PID'], '0c0b')
+        self.assertEqual(env['PIKA_ENDPOINT_COUNT'], '2')
+        self.assertNotIn('PIKA_NODE_2', env)
+        self.assertNotIn('PIKA_METADATA_2', env)
+        self.assertEqual(required, ['/dev/video2', '/dev/video3', '/dev/video4', '/dev/video5'])
+
     def test_launch_explains_unsupported_scanner(self):
         c = {'data_dir': self.root.parent}
         quiet = SimpleNamespace(returncode=1)
-        for others, message in ((['Sermoon S1 (USB 2bc5:0abc)'], 'only the Creality Pika is supported over USB'),
-                                ([], 'No Creality Pika found')):
+        for others, message in ((['Sermoon S1 (USB 2bc5:0abc)'], 'not supported over USB yet'),
+                                ([], 'No supported Creality scanner found')):
             with self.subTest(others=others), patch('usb.discover', return_value=[]), \
                  patch('usb.subprocess.run', return_value=quiet), \
                  patch('survey.other_scanners', return_value=others), \

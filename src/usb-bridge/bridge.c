@@ -671,7 +671,7 @@ static HRESULT new_source(unsigned endpoint, IMFMediaSource **out) {
     return hr;
   }
   *out = &c->source;
-  LOG("created %s source endpoint=%u", sdk_mode()?"Pika USB SDK":c->physical ? "V4L2 prototype" : "SYNTHETIC TEST", endpoint);
+  LOG("created %s source endpoint=%u", sdk_mode()?"Creality USB SDK":c->physical ? "V4L2 prototype" : "SYNTHETIC TEST", endpoint);
   return S_OK;
 }
 static HRESULT WINAPI activation_qi(IMFActivate *p, REFIID iid, void **out) {
@@ -793,7 +793,7 @@ HRESULT WINAPI MFEnumDeviceSources(IMFAttributes *attrs, IMFActivate ***out,
       else
         fname = i ? L"Creality Pika RGB Camera" : L"Creality Pika Depth Camera";
     } else if (backend_is("synthetic")) {
-      fname = L"SYNTHETIC TEST CAMERA - NOT PIKA";
+      fname = L"SYNTHETIC TEST CAMERA - NOT HARDWARE";
     }
     SET(IMFAttributes_SetString(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, fname));
     SET(IMFAttributes_SetString(a->attrs, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, link));

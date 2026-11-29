@@ -1,17 +1,18 @@
-"""Host-side Pika device broker.
+"""Host-side scanner device broker.
 
 The sandbox only sees the scanner's device nodes that existed at launch. When the
 scanner re-enumerates (it reboots into calibration mode, and after firmware
 updates), the kernel creates new nodes the sandbox can't see. This broker runs
 outside the sandbox, finds the same scanner again by serial number, opens the
 requested camera node and hands the open file descriptor to the helper inside the
-sandbox over a Unix socket (SCM_RIGHTS). Only the scanner's four camera endpoints
-of the scanner with the expected serial are ever opened; nothing else in /dev is
-reachable through it.
+sandbox over a Unix socket (SCM_RIGHTS). Only the scanner's camera endpoints
+(4 for Pika, 6 for Ferret SE) of the scanner with the expected serial are ever
+opened; nothing else in /dev is reachable through it.
 
 Protocol (one request per connection): the client sends an endpoint key
-("0:0", "0:1", "2:0" or "2:1": USB interface:video index) and a newline. The
-broker replies "OK\\n" with the descriptor attached, or "ERR <errno>\\n".
+("0:0", "0:1", "2:0", "2:1", "4:0", or "4:1": USB interface:video index) and a
+newline. The broker replies "OK\\n" with the descriptor attached, or
+"ERR <errno>\\n".
 """
 import errno
 import os
@@ -31,7 +32,7 @@ def default_discover():
 
 
 def find_node(serial, key, discover=default_discover, wait=WAIT_SECONDS, sleep=time.sleep):
-    """Device node for `key` of the Pika with `serial`, waiting while it reboots."""
+    """Device node for `key` of the scanner with `serial`, waiting while it reboots."""
     deadline = time.monotonic() + wait
     while True:
         try:
@@ -41,7 +42,7 @@ def find_node(serial, key, discover=default_discover, wait=WAIT_SECONDS, sleep=t
         except (OSError, RuntimeError):
             pass  # sysfs entries come and go while the device re-enumerates
         if time.monotonic() >= deadline:
-            raise OSError(errno.ENODEV, 'Pika not present')
+            raise OSError(errno.ENODEV, 'Scanner not present')
         sleep(0.25)
 
 
@@ -57,7 +58,7 @@ def serve(path, serial, log=sys.stdout, discover=default_discover, opener=None, 
     finally:
         os.umask(old)
     server.listen(8)
-    print('READY Pika device broker', flush=True, file=log)
+    print('READY scanner device broker', flush=True, file=log)
     try:
         while True:
             conn, _ = server.accept()

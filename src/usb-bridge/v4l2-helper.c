@@ -1,4 +1,4 @@
-/* Single explicitly selected Pika GREY endpoint. Never scans /dev or resets
+/* Single explicitly selected Creality scanner GREY endpoint. Never scans /dev or resets
  * USB. Hardware mode requires --allow-hardware and verifies VID/PID via sysfs
  * before opening. Synthetic mode is a transport fixture and makes no device
  * syscalls.
@@ -83,8 +83,8 @@ static int pika_node(const char *node) {
       f = fopen(file, "r");
       if (!f)
         return 0;
-      unsigned long pid = strtoul(s, NULL, 16);
-      ok = fgets(s, sizeof(s), f) && (pid == 0x0c0b || pid == 0x069c);
+      unsigned long pid = fgets(s, sizeof(s), f) ? strtoul(s, NULL, 16) : 0;
+      ok = (pid == 0x0c0b || pid == 0x069c);
       fclose(f);
       return ok;
     }
@@ -118,12 +118,12 @@ static int capture_open(struct capture *c, const char *node) {
   memset(c, 0, sizeof(*c));
   c->fd = -1;
   if (!pika_node(node)) {
-    fprintf(stderr, "Refused non-Pika or unverified node\n");
+    fprintf(stderr, "Refused non-scanner or unverified node\n");
     return -1;
   }
   c->fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
   if (c->fd < 0) { perror("open video device"); return -1; }
-  fprintf(stderr, "OPEN %s verified Pika 2bc5:0c0b\n", node);
+  fprintf(stderr, "OPEN %s verified Creality scanner\n", node);
   struct v4l2_capability cap = {0};
   if (xioctl(c->fd, VIDIOC_QUERYCAP, &cap) < 0)
     return -1;

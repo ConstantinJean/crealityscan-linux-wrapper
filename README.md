@@ -1,6 +1,6 @@
 # CrealityScan Linux Wrapper
 
-Run **CrealityScan for Windows** with a **Creality Pika** 3D scanner on Linux, as a
+Run **CrealityScan for Windows** with supported **Creality 3D scanners** (**Pika** and **CR-Scan Ferret SE**) on Linux, as a
 normal app in your app menu. CrealityScan runs in Wine inside a sandbox, opens as
 ordinary desktop windows and saves scans to `Documents/CrealityScan`.
 
@@ -86,6 +86,7 @@ To uninstall, run `sh crealityscan-linux-*.run --uninstall` (or
 
 | Version | Status |
 |---|---|
+| 4.3.4 | Tested: install, GPU checks, Ferret SE (`2bc5:069c`) detection, 20 FPS live preview (`diag-stub.exe`) |
 | 4.3.3 | Tested: install, GPU checks, Pika detection, buttons, live preview, scanning, calibration |
 | 4.3.2 | Tested by the original project, including full scans and STL export |
 
@@ -131,10 +132,7 @@ the *Wi-Fi and online mode* section of [SECURITY.md](SECURITY.md).
 
 ## Scanners
 
-Only the **Creality Pika** works over USB so far: the USB bridge implements the
-Pika's camera and control interfaces, and other scanners differ. CrealityScan also
-supports the Raptor, Otter and Ferret families. If you own one, run this and paste
-the output into a hardware report with the model name:
+**Creality Pika (`2bc5:0c0b`)** and **CR-Scan Ferret SE (`2bc5:069c`)** are supported over USB. CrealityScan also supports the Raptor, Otter and other Ferret models, and their camera/control interfaces differ. If you own another model, run this and paste the output into a hardware report with the model name:
 
 ```sh
 python3 ~/.local/share/crealityscan-linux/app/scripts/creality.py survey
@@ -151,6 +149,7 @@ mode; that is untested. See [SETUP.md](docs/SETUP.md).
 | CachyOS, KDE Plasma | AMD RX 6800 XT (ROCm) | full scans, 80–110 FPS (original project, 4.3.2) |
 | TUXEDO OS, KDE | NVIDIA T600 laptop | setup and GPU checks (original project) |
 | Ubuntu 26.04 | Intel Arc (ARL) integrated | 4.3.3: install, GPU checks, live Pika preview and scanning, ~30 FPS |
+| Arch / CachyOS | AMD Radeon HD 7970 (Mesa Rusticl + `AMD_DEBUG=usellvm`) | 4.3.4: install, GPU checks, Ferret SE (`2bc5:069c`) live preview at 20 FPS |
 
 Known issues and untested areas are in [LIMITATIONS.md](docs/LIMITATIONS.md).
 Please file a
@@ -187,7 +186,7 @@ installer and SDK hashes to `crealityscan_tested` in
 How it works:
 
 - `src/usb-bridge/`: Windows Media Foundation and device-enumeration bridge that
-  feeds the Pika's Linux V4L2 cameras and controls to the Windows SDK.
+  feeds the scanner's Linux V4L2 cameras and controls to the Windows SDK.
 - `src/usb-bridge/sdk-proxy.c` + `scripts/pe_exports.py`: a stub DLL that loads the
   bridge, given the installed SDK's export table at install time.
 - `src/opencl/`: opt-in OpenCL fixes (blue-laser kernel for known kernel

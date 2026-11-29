@@ -1,8 +1,11 @@
 # USB access and isolation
 
-The Pika is identified by USB VID:PID2bc5:0c0b and its measured extension-unit
-GUID. Capture and metadata nodes come from sysfs, not fixed `/dev/videoN` names.
-For multiple Pikas, set `scanner_serial` in ignored local configuration. The
+Supported USB scanners are identified by USB VID:PID and their measured extension-unit GUID:
+- **Creality Pika** (`2bc5:0c0b`): 2 camera interfaces + HID
+- **CR-Scan Ferret SE** (`2bc5:069c`): 3 camera interfaces + HID
+
+Capture and metadata nodes come from sysfs, not fixed `/dev/videoN` names.
+For multiple scanners, set `scanner_serial` in ignored local configuration. The
 launcher also finds the device's HID nodes and forwards measured descriptors.
 
 Check Linux access first: V4L2 image/metadata and HID nodes must be readable and
@@ -14,6 +17,8 @@ by an administrator after checking local policy:
 ```text
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="0c0b", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2bc5", ATTRS{idProduct}=="0c0b", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="069c", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2bc5", ATTRS{idProduct}=="069c", TAG+="uaccess"
 ```
 
 Reload rules and reconnect the scanner for the active seat ACL to apply. This
