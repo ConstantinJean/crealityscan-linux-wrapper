@@ -34,10 +34,12 @@ which wrote the USB camera bridge, sandbox and OpenCL fixes. This fork adds:
      libasound2t64:i386 libpulse0:i386 libgl1:i386 libvulkan1:i386 libwayland-client0:i386 \
      libglib2.0-0t64:i386
    ```
-   Arch / CachyOS (enable `[multilib]` first; this 32-bit list is untested):
+   Arch / CachyOS (enable `[multilib]` first):
    ```sh
    sudo pacman -S --needed bubblewrap python psmisc procps-ng lib32-glibc lib32-freetype2 \
-     lib32-libx11 lib32-vulkan-icd-loader
+     lib32-fontconfig lib32-libx11 lib32-libxext lib32-libxrender lib32-libxrandr \
+     lib32-libxi lib32-libxcursor lib32-libxfixes lib32-libxinerama lib32-libxcomposite \
+     lib32-vulkan-icd-loader
    ```
    The 32-bit libraries are for Wine, which runs CrealityScan's 32-bit installer.
 
@@ -46,8 +48,11 @@ which wrote the USB camera bridge, sandbox and OpenCL fixes. This fork adds:
    | GPU | Ubuntu / Debian | Arch / CachyOS |
    |---|---|---|
    | Intel | `intel-opencl-icd` | `intel-compute-runtime` |
-   | AMD | ROCm OpenCL | `rocm-opencl-runtime` |
+   | AMD (modern, ROCm) | ROCm OpenCL | `rocm-opencl-runtime` |
+   | AMD (older GPUs, Mesa Rusticl) | `mesa-opencl-icd` | `opencl-mesa` |
    | NVIDIA | proprietary driver with OpenCL | `opencl-nvidia` |
+
+   For older AMD GPUs using Mesa Rusticl (instead of ROCm), set `"RUSTICL_ENABLE": "radeonsi"` (and `"AMD_DEBUG": "usellvm"` on GCN 1.0 / Tahiti such as HD 7970) under `"environment"` in `config.local.json`, and export `RUSTICL_ENABLE=radeonsi` before running `setup` if auto-detecting the GPU.
 
    A Vulkan driver is also needed; desktop distributions normally have one.
 
@@ -190,7 +195,8 @@ How it works:
 - `src/usb-bridge/sdk-proxy.c` + `scripts/pe_exports.py`: a stub DLL that loads the
   bridge, given the installed SDK's export table at install time.
 - `src/opencl/`: opt-in OpenCL fixes (blue-laser kernel for known kernel
-  fingerprints, RX 6800 XT allocation); anything unrecognised passes through.
+  fingerprints, RX 6800 XT / Tahiti allocation & Mesa Rusticl vendor mapping);
+  anything unrecognised passes through.
 - `src/probes/`: Windows OpenCL/OpenGL/Media Foundation probes used by the GPU check.
 - `scripts/`: setup, sandbox, launcher, packaging. `tools/pika-recorder/`: a
   [native recorder](docs/NATIVE_RECORDER.md) that needs no Wine.
