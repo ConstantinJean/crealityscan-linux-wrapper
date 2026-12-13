@@ -311,6 +311,53 @@ class RerunTests(unittest.TestCase):
             self.assertEqual((aside/'prefix/marker.txt').read_text(), '4.3.4')
             self.assertTrue((aside/'trusted-baseline.json').is_file())
 
+    def test_migrate_settings_preserves_same_major_and_skips_major_or_corrupt(self):
+        v44 = self.root/'CrealityScan_win_4.3.4.exe'; v44.write_bytes(b'v434')
+        v45 = self.root/'CrealityScan_win_4.3.5.exe'; v45.write_bytes(b'v435')
+        v50 = self.root/'CrealityScan_win_5.0.0.exe'; v50.write_bytes(b'v500')
+        tested_list = [
+            {'version': '4.3.5', 'installer_sha256': sha(v45), 'sdk_sha256': '5'*64},
+            {'version': '4.3.4', 'installer_sha256': sha(v44), 'sdk_sha256': '4'*64},
+        ]
+        prev = self.root/'data.previous-20261213-190000'
+        (prev/'trusted-baseline.json').parent.mkdir(parents=True, exist_ok=True)
+        (prev/'trusted-baseline.json').write_text(json.dumps({
+            'schema': 2, 'files': {onboard.SDK_STOCK_REL: '4'*64}
+        }))
+        prev_settings = prev/'prefix/drive_c/users/steamuser'/onboard.SETTINGS_REL
+        prev_settings.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({'ShowGetStart': False, 'Guide_FirstHomeGuide': False, 'AppLastLaunchVersion': '4.3.4'})
+        prev_settings.write_text(payload)
+
+        c = self.config(); c['installer'] = v45
+        new_user = c['prefix']/'drive_c/users/steamuser'
+        new_user.mkdir(parents=True, exist_ok=True)
+
+        with patch.dict(onboard.LOCK, {'crealityscan_tested': tested_list}):
+            # Same-major upgrade (4.3.4 -> 4.3.5): settings.dat preserved.
+            self.assertEqual(onboard.migrate_settings(c, prev), ['steamuser'])
+            self.assertEqual((new_user/onboard.SETTINGS_REL).read_text(), payload)
+            # Re-running does not overwrite existing settings.dat.
+            self.assertEqual(onboard.migrate_settings(c, prev), [])
+
+            # Major version jump (4.3.4 -> 5.0.0): skipped.
+            (new_user/onboard.SETTINGS_REL).unlink()
+            c['installer'] = v50
+            self.assertEqual(onboard.migrate_settings(c, prev), [])
+            self.assertFalse((new_user/onboard.SETTINGS_REL).exists())
+
+            # Corrupt JSON is skipped safely.
+            c['installer'] = v45
+            prev_settings.write_text('{not-json')
+            self.assertEqual(onboard.migrate_settings(c, prev), [])
+            self.assertFalse((new_user/onboard.SETTINGS_REL).exists())
+
+            # Symlink settings.dat is refused.
+            target = self.root/'outside.json'; target.write_text(payload)
+            prev_settings.unlink(); prev_settings.symlink_to(target)
+            self.assertEqual(onboard.migrate_settings(c, prev), [])
+            self.assertFalse((new_user/onboard.SETTINGS_REL).exists())
+
 
 
 class GpuNameTests(unittest.TestCase):

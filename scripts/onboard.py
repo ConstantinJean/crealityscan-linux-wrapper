@@ -13,6 +13,8 @@ import gpuinfo
 
 UDEV_RULE = ROOT/'config/70-creality-pika.rules'
 SDK_STOCK_REL = 'drive_c/Program Files/CrealityScan/CrealityScan_Data/Plugins/x86_64/OrbbecSDK-stock.dll'
+SETTINGS_REL = Path('AppData/Local/Creality/CrealityScan/settings.dat')
+MAX_SETTINGS_BYTES = 1024 * 1024
 
 
 def data_home():
@@ -302,6 +304,89 @@ def retire_stale(c):
     print(f'{reason} The previous install\n'
           f'was moved to {aside}; delete it once the new one works. Scans in {c["exports_dir"]} are untouched.', flush=True)
     return aside
+
+
+def _major_version(ver):
+    if isinstance(ver, tuple) and ver:
+        return ver[0]
+    if isinstance(ver, str):
+        m = re.match(r'\s*v?(\d+)', ver)
+        if m:
+            return int(m[1])
+    return None
+
+
+def _previous_major(previous_data):
+    baseline = Path(previous_data)/'trusted-baseline.json'
+    if baseline.is_file() and not baseline.is_symlink():
+        try:
+            meta = json.loads(baseline.read_text())
+            old_sdk = (meta.get('files') or {}).get(SDK_STOCK_REL)
+            release = tested('sdk', old_sdk) if old_sdk else None
+            if release:
+                return _major_version(release.get('version'))
+        except (OSError, ValueError, TypeError):
+            pass
+    return None
+
+
+def _target_major(c):
+    inst = c.get('installer')
+    if inst and Path(inst).is_file():
+        release = tested('installer', digest(inst))
+        if release:
+            return _major_version(release.get('version'))
+        return _major_version(installer_version(inst))
+    return None
+
+
+def migrate_settings(c, previous_data):
+    """Carry CrealityScan's user settings.dat across same-major upgrades and
+    helper updates so onboarding dialogs and preferences do not reset."""
+    if not previous_data:
+        return []
+    prev_users = Path(previous_data)/'prefix/drive_c/users'
+    new_users = Path(c['prefix'])/'drive_c/users'
+    if prev_users.is_symlink() or not prev_users.is_dir() or new_users.is_symlink() or not new_users.is_dir():
+        return []
+    old_major = _previous_major(previous_data)
+    new_major = _target_major(c)
+    if old_major is not None and new_major is not None and old_major != new_major:
+        print(f'Major CrealityScan version changed ({old_major}.x -> {new_major}.x); starting with fresh settings.', flush=True)
+        return []
+    migrated = []
+    for entry in sorted(prev_users.iterdir()):
+        if entry.name == 'Public' or entry.is_symlink() or not entry.is_dir():
+            continue
+        dst_user = new_users/entry.name
+        if dst_user.is_symlink() or not dst_user.is_dir():
+            continue
+        src = entry/SETTINGS_REL
+        if src.is_symlink() or not src.is_file():
+            continue
+        try:
+            if src.lstat().st_size > MAX_SETTINGS_BYTES:
+                continue
+            raw = src.read_bytes()
+            parsed = json.loads(raw.decode('utf-8'))
+            if not isinstance(parsed, dict):
+                continue
+            if old_major is None and new_major is not None:
+                app_major = _major_version(parsed.get('AppLastLaunchVersion'))
+                if app_major is not None and app_major != new_major:
+                    print(f'Major CrealityScan version changed ({app_major}.x -> {new_major}.x); starting with fresh settings.', flush=True)
+                    return []
+            dst = dst_user/SETTINGS_REL
+            if dst.exists() or dst.is_symlink():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(raw)
+            migrated.append(entry.name)
+        except (OSError, ValueError, TypeError):
+            continue
+    if migrated:
+        print('Preserved CrealityScan settings from previous install.', flush=True)
+    return migrated
 
 
 def helpers(c, build):

@@ -195,8 +195,8 @@ def main():
         print('runner:',fetch.runner(args.dir));print('dxvk:',fetch.dxvk(args.dir));return
     if args.command=='setup':
         c=onboard.prepare(args.config,args.installer,args.gpu_name,args.allow_untested)
-        dependencies(c,installer=True);onboard.helpers(c,build);onboard.retire_stale(c);onboard.set_aside_incomplete(c)
-        install(c);diagnose(c);onboard.finish(args.config);return
+        dependencies(c,installer=True);onboard.helpers(c,build);retired=onboard.retire_stale(c);onboard.set_aside_incomplete(c)
+        install(c);onboard.migrate_settings(c,retired);diagnose(c);onboard.finish(args.config);return
     if args.command=='configure':
         c=json.loads((ROOT/'config/config.example.json').read_text())
         for key in ('runner','installer','dxvk_dir','data_dir'):c[key]=str(Path(getattr(args,key)).expanduser().resolve())
