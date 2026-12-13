@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # One-command setup from an unpacked pack (or a checkout with built helpers).
-# Put CrealityScan_win_4.3.3.exe in Downloads first, or pass --installer PATH.
+# Put CrealityScan_win_<version>.exe in Downloads first, or pass --installer PATH.
 set -euo pipefail
-cd -- "$(dirname -- "$(readlink -f -- "$0")")"
+DIR="$(dirname -- "$(readlink -f -- "$0")")"
 
-if [[ -f SHA256SUMS ]]; then
+if [[ -f "$DIR/SHA256SUMS" ]]; then
   echo "Checking pack contents..."
-  sha256sum --quiet -c SHA256SUMS || { echo "Pack is damaged or modified; download it again." >&2; exit 1; }
+  (cd -- "$DIR" && sha256sum --quiet -c SHA256SUMS) || { echo "Pack is damaged or modified; download it again." >&2; exit 1; }
 fi
 
 missing=()
@@ -26,4 +26,4 @@ if [[ ! -e /lib/ld-linux.so.2 ]]; then
   exit 1
 fi
 
-exec python3 scripts/creality.py setup "$@"
+exec python3 "$DIR/scripts/creality.py" setup "$@"

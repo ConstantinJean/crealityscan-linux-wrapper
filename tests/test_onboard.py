@@ -147,6 +147,24 @@ class OnboardTests(unittest.TestCase):
             onboard.prepare(self.root/'config.json', installer)
         self.assertFalse((self.root/'config.json').exists())
 
+    def test_rusticl_fallback_enabled_for_amd_gpu(self):
+        installer = self.root/'CrealityScan_win_4.3.5.exe'; installer.write_bytes(b'installer')
+        cfg = self.root/'config.json'
+        def fake_detect(extra_env=None):
+            if extra_env and extra_env.get('RUSTICL_ENABLE') == 'radeonsi':
+                return 'AMD Radeon R9 200 / HD 7900 Series'
+            return None
+        with self.tested(installer), \
+             patch('onboard.detect_gpu', side_effect=fake_detect), \
+             patch('onboard.fetch.runner', return_value=self.root/'runner'), \
+             patch('onboard.fetch.dxvk', return_value=self.root/'dxvk'), \
+             patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root/'share')}, clear=False):
+            os.environ.pop('RUSTICL_ENABLE', None)
+            os.environ.pop('AMD_DEBUG', None)
+            loaded = onboard.prepare(cfg, installer)
+        self.assertEqual(loaded['gpu_name'], 'AMD Radeon R9 200 / HD 7900 Series')
+        self.assertEqual(loaded['environment'], {'RUSTICL_ENABLE': 'radeonsi', 'AMD_DEBUG': 'usellvm'})
+
 
 class NvidiaTests(unittest.TestCase):
     def setUp(self):
@@ -214,7 +232,7 @@ class RerunTests(unittest.TestCase):
         c['prefix'].mkdir(parents=True); (c['prefix']/'user-file').write_text('keep')
         self.assertIsNone(onboard.set_aside_incomplete(c))  # no ownership marker
         (c['data_dir']/'community-owner.json').write_text(json.dumps({'format': 1, 'owner': 'crealityscan-linux-community'}))
-        baseline = integrity.installation_path(c); baseline.parent.mkdir(parents=True); baseline.write_text('{}')
+        baseline = integrity.installation_path(c); baseline.parent.mkdir(parents=True, exist_ok=True); baseline.write_text('{}')
         self.assertIsNone(onboard.set_aside_incomplete(c))  # finished install
         self.assertTrue((c['prefix']/'user-file').exists())
 
@@ -226,6 +244,72 @@ class RerunTests(unittest.TestCase):
         current = integrity.TRUST_ROOT/legacy.name
         current.parent.mkdir(parents=True); current.write_text('{}')
         self.assertEqual(integrity.installation_path(c), current)
+
+    def test_prepare_upgrades_existing_config_and_preserves_settings(self):
+        downloads = self.root/'Downloads'; downloads.mkdir()
+        old = downloads/'CrealityScan_win_4.3.4.exe'; old.write_bytes(b'old-installer')
+        new = downloads/'CrealityScan_win_4.3.5.exe'; new.write_bytes(b'new-installer')
+        untested = self.root/'CrealityScan_win_4.3.6.exe'; untested.write_bytes(b'untested-installer')
+        cfg_path = self.root/'config.local.json'
+        cfg = json.loads((ROOT/'config/config.example.json').read_text())
+        cfg.update(
+            runner=str(self.root/'runner'), dxvk_dir=str(self.root/'dxvk'),
+            installer=str(old), data_dir=str(self.root/'share/data'),
+            exports_dir=str(self.root/'Documents/CrealityScan'),
+            gpu_name='Custom GPU', display='isolated',
+            environment={'RUSTICL_ENABLE': 'radeonsi', 'AMD_DEBUG': 'usellvm'},
+        )
+        cfg_path.write_text(json.dumps(cfg))
+        tested_list = [
+            {'version': '4.3.5', 'installer_sha256': sha(new), 'sdk_sha256': '5'*64},
+            {'version': '4.3.4', 'installer_sha256': sha(old), 'sdk_sha256': '4'*64},
+        ]
+        with patch.dict(onboard.LOCK, {'crealityscan_tested': tested_list}), \
+             patch('onboard.downloads_dir', return_value=downloads), \
+             patch.dict(os.environ, {'HOME': str(self.root/'home')}):
+            loaded = onboard.prepare(cfg_path)
+            self.assertEqual(loaded['installer'], new.resolve())
+            self.assertEqual(loaded['gpu_name'], 'Custom GPU')
+            self.assertEqual(loaded['display'], 'isolated')
+            self.assertEqual(loaded['environment'], {'RUSTICL_ENABLE': 'radeonsi', 'AMD_DEBUG': 'usellvm'})
+            # Does not downgrade when an older installer is also in Downloads.
+            new.unlink()
+            loaded2 = onboard.prepare(cfg_path)
+            self.assertEqual(loaded2['installer'], new.resolve())
+            # Explicit --installer refuses untested without --allow-untested, accepts with it.
+            with self.assertRaisesRegex(RuntimeError, '--allow-untested'):
+                onboard.prepare(cfg_path, installer=str(untested))
+            loaded3 = onboard.prepare(cfg_path, installer=str(untested), allow_untested=True)
+            self.assertEqual(loaded3['installer'], untested.resolve())
+            self.assertTrue(loaded3['allow_untested_version'])
+
+    def test_retire_stale_moves_aside_on_crealityscan_version_upgrade(self):
+        old = self.root/'CrealityScan_win_4.3.4.exe'; old.write_bytes(b'old-installer')
+        new = self.root/'CrealityScan_win_4.3.5.exe'; new.write_bytes(b'new-installer')
+        tested_list = [
+            {'version': '4.3.5', 'installer_sha256': sha(new), 'sdk_sha256': '5'*64},
+            {'version': '4.3.4', 'installer_sha256': sha(old), 'sdk_sha256': '4'*64},
+        ]
+        c = self.config(); c['installer'] = old
+        common.owned(c, create=True).close()
+        c['prefix'].mkdir(); (c['prefix']/'marker.txt').write_text('4.3.4')
+        manifest = json.loads((ROOT/'build/manifest.json').read_text())
+        baseline = integrity.installation_path(c); baseline.parent.mkdir(parents=True, exist_ok=True)
+        baseline.write_text(json.dumps({
+            'schema': 2, 'build': manifest, 'files': {onboard.SDK_STOCK_REL: '4'*64}
+        }))
+        with patch.dict(onboard.LOCK, {'crealityscan_tested': tested_list}):
+            # Same version: left alone.
+            self.assertIsNone(onboard.retire_stale(c))
+            self.assertTrue(c['data_dir'].exists())
+            # Upgraded installer: moved aside together with baseline.
+            c['installer'] = new
+            aside = onboard.retire_stale(c)
+            self.assertIsNotNone(aside)
+            self.assertFalse(c['data_dir'].exists())
+            self.assertFalse(baseline.exists())
+            self.assertEqual((aside/'prefix/marker.txt').read_text(), '4.3.4')
+            self.assertTrue((aside/'trusted-baseline.json').is_file())
 
 
 

@@ -1,6 +1,11 @@
 {
   "crealityscan_tested": [
     {
+      "version": "4.3.5",
+      "installer_sha256": "e46bbadc946cbe863f78ff267604933e61710c576ae49bf48db8a79b2c7a76f3",
+      "sdk_sha256": "53660215fdeefc0112fafe5f92c0df742ba71c25b289317bbae734cd55992233"
+    },
+    {
       "version": "4.3.4",
       "installer_sha256": "6f523384e798d49b8e150459c3f2ea214a35c5cb30e92ba1704ac4c9ad63e4df",
       "sdk_sha256": "875aab78e5ebfa7e42ab9f371ded78d5b695a573ee6a94d4e964c5343f5f97bb"

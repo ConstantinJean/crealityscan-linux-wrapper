@@ -12,6 +12,7 @@ import fetch
 import gpuinfo
 
 UDEV_RULE = ROOT/'config/70-creality-pika.rules'
+SDK_STOCK_REL = 'drive_c/Program Files/CrealityScan/CrealityScan_Data/Plugins/x86_64/OrbbecSDK-stock.dll'
 
 
 def data_home():
@@ -53,13 +54,15 @@ def find_installer(allow_untested=False):
     return known[0][1] if known else None
 
 
-def detect_gpu():
+def detect_gpu(extra_env=None):
     """Detect with the system interpreter: its libraries match what the app uses
     (another Python's bundled libdrm can report a generic AMD board name)."""
     system = Path('/usr/bin/python3')
     if not system.exists():
         return gpuinfo.detect()
-    out = subprocess.run([str(system), '-I', str(ROOT/'scripts/gpuinfo.py')], capture_output=True, text=True, timeout=60)
+    env = {**os.environ, **extra_env} if extra_env else None
+    out = subprocess.run([str(system), '-I', str(ROOT/'scripts/gpuinfo.py')],
+                         capture_output=True, text=True, timeout=60, env=env)
     return out.stdout.strip() or None
 
 
@@ -129,43 +132,112 @@ def other_gpu_present(drm=Path('/sys/class/drm')):
     return False
 
 
-def write_config(path, gpu_name, installer, allow_untested=False):
+def write_config(path, gpu_name, installer, allow_untested=False, extra_env=None):
     base = data_home()/'crealityscan-linux'
     runtime = base/'runtime'
     c = json.loads((ROOT/'config/config.example.json').read_text())
     c.update(runner=str(fetch.runner(runtime)), dxvk_dir=str(fetch.dxvk(runtime)),
              installer=str(installer), data_dir=str(base/'data'), exports_dir=str(default_dir()),
              gpu_name=gpu_name, allow_untested_version=allow_untested)
+    env = dict(c.get('environment', {}))
+    if extra_env:
+        env.update(extra_env)
     if 'nvidia' in gpu_name.lower() and other_gpu_present():
         # On hybrid laptops apps render on the Intel/AMD GPU unless PRIME render
         # offload is requested for the NVIDIA one.
-        c['environment'] = {'__NV_PRIME_RENDER_OFFLOAD': '1', '__GLX_VENDOR_LIBRARY_NAME': 'nvidia'}
+        env.update({'__NV_PRIME_RENDER_OFFLOAD': '1', '__GLX_VENDOR_LIBRARY_NAME': 'nvidia'})
+    c['environment'] = env
     with open(path, 'x') as f:
         json.dump(c, f, indent=2); f.write('\n')
     print('Created', path, flush=True)
 
 
+def _validate_installer(path, allow_untested=False):
+    versions = ', '.join(r['version'] for r in LOCK['crealityscan_tested'])
+    if not path.is_file():
+        raise RuntimeError(f'Installer not found: {path}')
+    release = tested('installer', digest(path))
+    if not release and not allow_untested:
+        raise RuntimeError(f'{path.name} is not a tested CrealityScan installer (tested: {versions}). '
+                           'Rerun setup with --allow-untested to try it anyway.')
+    return release
+
+
+def _update_existing_config(config, installer=None, gpu_name=None, allow_untested=False):
+    raw = json.loads(Path(config).read_text())
+    changed = False
+    order = {r['installer_sha256']: i for i, r in enumerate(LOCK['crealityscan_tested'])}
+    cur = Path(raw['installer']).expanduser() if raw.get('installer') else None
+    cur_hash = digest(cur) if cur and cur.is_file() else None
+    cur_rank = order.get(cur_hash) if cur_hash else None
+
+    if installer:
+        cand = Path(installer).expanduser().resolve()
+        release = _validate_installer(cand, allow_untested)
+        new_untested = bool(allow_untested and not release)
+        if str(cand) != raw.get('installer') or new_untested != bool(raw.get('allow_untested_version', False)):
+            print('Updating installer in', config, 'to', cand.name,
+                  f'({release["version"]})' if release else '(UNTESTED)', flush=True)
+            raw['installer'] = str(cand)
+            raw['allow_untested_version'] = new_untested
+            changed = True
+    else:
+        found = find_installer(allow_untested)
+        if found:
+            found_hash = digest(found)
+            found_rank = order.get(found_hash)
+            found_ver = installer_version(found) or ()
+            cur_ver = installer_version(cur) if cur else None
+            not_downgrade = cur_ver is None or found_ver >= cur_ver
+            newer_tested = found_rank is not None and ((cur_rank is not None and found_rank < cur_rank) or
+                                                       (cur_rank is None and not_downgrade))
+            newer_untested = (allow_untested and found_rank is None and found_hash != cur_hash and
+                              (not cur or not cur.is_file() or found_ver > (cur_ver or ())))
+            if newer_tested or newer_untested:
+                release = tested('installer', found_hash)
+                print('Updating installer in', config, 'to', found.name,
+                      f'({release["version"]})' if release else '(UNTESTED)', flush=True)
+                raw['installer'] = str(found)
+                raw['allow_untested_version'] = bool(allow_untested and not release)
+                changed = True
+
+    if gpu_name and gpu_name != raw.get('gpu_name'):
+        raw['gpu_name'] = gpu_name
+        changed = True
+
+    if changed:
+        tmp = Path(config).with_suffix('.tmp')
+        tmp.write_text(json.dumps(raw, indent=2) + '\n')
+        tmp.replace(config)
+
+
 def prepare(config, installer=None, gpu_name=None, allow_untested=False):
-    """Return a loaded config, creating it (and downloading pinned inputs) if needed."""
+    """Return a loaded config, creating or updating it (and downloading pinned inputs) if needed."""
     if Path(config).exists():
         print('Using existing config', config, flush=True)
+        _update_existing_config(config, installer, gpu_name, allow_untested)
         return load(config)
     installer = Path(installer).expanduser().resolve() if installer else find_installer(allow_untested)
     versions = ', '.join(r['version'] for r in LOCK['crealityscan_tested'])
     if not installer:
         raise RuntimeError(f'No CrealityScan installer found in Downloads. Download CrealityScan for Windows '
                            f'(tested: {versions}) from Creality, then rerun setup (or pass --installer PATH)')
-    release = tested('installer', digest(installer))
-    if not release and not allow_untested:
-        raise RuntimeError(f'{installer.name} is not a tested CrealityScan installer (tested: {versions}). '
-                           'Rerun setup with --allow-untested to try it anyway.')
+    release = _validate_installer(installer, allow_untested)
     print('CrealityScan:', release['version'] + ' (tested)' if release else 'UNTESTED version', flush=True)
+    extra_env = {k: os.environ[k] for k in ('RUSTICL_ENABLE', 'AMD_DEBUG') if os.environ.get(k)}
     gpu_name = gpu_name or detect_gpu()
+    if not gpu_name:
+        gpu_name = detect_gpu({'RUSTICL_ENABLE': 'radeonsi'})
+        if gpu_name:
+            extra_env['RUSTICL_ENABLE'] = 'radeonsi'
+            if any(k in gpu_name.lower() for k in ('tahiti', 'hd 7900', 'r9 200')):
+                extra_env.setdefault('AMD_DEBUG', 'usellvm')
+            print('Enabled Mesa Rusticl for AMD OpenCL:', extra_env, flush=True)
     if not gpu_name:
         raise RuntimeError('No OpenCL GPU found. Install your GPU OpenCL driver (docs/SETUP.md), '
                            'or pass --gpu-name with your GPU model')
     print('GPU:', gpu_name, '| Installer:', installer, flush=True)
-    write_config(config, gpu_name, installer, allow_untested and not release)
+    write_config(config, gpu_name, installer, allow_untested and not release, extra_env=extra_env)
     return load(config)
 
 
@@ -192,15 +264,29 @@ def set_aside_incomplete(c):
 
 
 def retire_stale(c):
-    """After an update with different helpers, an existing install no longer matches
-    its trusted baseline. Move it aside together with its baseline (nothing is
-    deleted) so setup installs fresh. Scans and projects live in the exports folder."""
+    """After a helper or CrealityScan version update, move an existing install aside
+    together with its baseline (nothing is deleted) so setup installs fresh. Scans
+    and projects live in the exports folder."""
     from integrity import installation_path
     baseline, data = installation_path(c), c['data_dir']
     manifest = ROOT/'build/manifest.json'
     if not baseline.is_file() or not manifest.is_file() or not data.is_dir() or data.is_symlink():
         return None
-    if json.loads(baseline.read_text()).get('build') == json.loads(manifest.read_text()):
+    meta = json.loads(baseline.read_text())
+    helpers_changed = meta.get('build') != json.loads(manifest.read_text())
+    version_changed = False
+    target_version = None
+    inst = c.get('installer')
+    installed_sdk = (meta.get('files') or {}).get(SDK_STOCK_REL)
+    if inst and Path(inst).is_file() and installed_sdk:
+        target = tested('installer', digest(inst))
+        if target:
+            version_changed = installed_sdk != target['sdk_sha256']
+            target_version = target['version']
+        elif tested('sdk', installed_sdk):
+            version_changed = True
+            target_version = Path(inst).name
+    if not helpers_changed and not version_changed:
         return None
     lock = owned(c)
     try:
@@ -209,7 +295,11 @@ def retire_stale(c):
         os.rename(baseline, aside/'trusted-baseline.json')
     finally:
         lock.close()
-    print(f'This update changes the helper programs, so CrealityScan is reinstalled. The previous install\n'
+    if version_changed and not helpers_changed:
+        reason = f'Upgrading CrealityScan to {target_version}, so CrealityScan is reinstalled.'
+    else:
+        reason = 'This update changes the helper programs, so CrealityScan is reinstalled.'
+    print(f'{reason} The previous install\n'
           f'was moved to {aside}; delete it once the new one works. Scans in {c["exports_dir"]} are untouched.', flush=True)
     return aside
 

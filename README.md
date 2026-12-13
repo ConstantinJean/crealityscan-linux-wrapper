@@ -91,6 +91,7 @@ To uninstall, run `sh crealityscan-linux-*.run --uninstall` (or
 
 | Version | Status |
 |---|---|
+| 4.3.5 | Tested: install, GPU/bridge checks, app startup smoke test (673 SDK exports, `diag-stub.exe` compatible with `--observe`); live USB scanner pending hardware test |
 | 4.3.4 | Tested: install, GPU checks, Ferret SE (`2bc5:069c`) detection, 20 FPS live preview (`diag-stub.exe`) |
 | 4.3.3 | Tested: install, GPU checks, Pika detection, buttons, live preview, scanning, calibration |
 | 4.3.2 | Tested by the original project, including full scans and STL export |
