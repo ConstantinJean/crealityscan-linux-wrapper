@@ -127,8 +127,10 @@ class Handler(socketserver.BaseRequestHandler):
                         if op==11: return struct.pack('<i',ctrl_get(fd,selector))
                         if op==12:
                             if selector not in allowed_controls or n!=4: raise OSError(errno.EINVAL,'control bounds')
-                            if selector not in state[ep]['saved']: state[ep]['saved'][selector]=ctrl_get(fd,selector)
-                            ctrl_set(fd,selector,struct.unpack('<i',payload)[0]); return b''
+                            previous=None if selector in state[ep]['saved'] else ctrl_get(fd,selector)
+                            ctrl_set(fd,selector,struct.unpack('<i',payload)[0])
+                            if previous is not None: state[ep]['saved'][selector]=previous
+                            return b''
                         raise OSError(errno.ENOTSUP,'operation')
                     out=with_device(ep,run)
             except OSError as e: error=e.errno
@@ -151,14 +153,15 @@ finally:
     server.server_close()
     restore_failed=False
     for ep,item in enumerate(state):
-        # V4L2 rejects manual exposure writes while auto exposure is active.
-        # Restore saved exposure under MANUAL, then restore saved auto mode last.
-        if 0x009a0902 in item['saved'] and 0x009a0901 in item['saved']:
-            try: ctrl_set(item['fd'],0x009a0901,1)
-            except OSError as e:
-                restore_failed=True
-                print(f'RESTORE preparation failed endpoint={ep}: {e}',flush=True)
-        for key,value in sorted(item['saved'].items(), key=lambda pair: pair[0]==0x009a0901):
+        # V4L2 rejects manual exposure/white-balance writes while auto mode is active.
+        # Switch to manual before restoring saved values, then restore auto modes last.
+        for manual_key,auto_key,manual_val in ((0x009a0902,0x009a0901,1),(0x0098091a,0x0098090c,0)):
+            if manual_key in item['saved'] and auto_key in item['saved']:
+                try: ctrl_set(item['fd'],auto_key,manual_val)
+                except OSError as e:
+                    restore_failed=True
+                    print(f'RESTORE preparation failed endpoint={ep} control={auto_key:x}: {e}',flush=True)
+        for key,value in sorted(item['saved'].items(), key=lambda pair: pair[0] in (0x009a0901,0x0098090c)):
             try: ctrl_set(item['fd'],key,value); print(f'RESTORED endpoint={ep} control={key:x} value={value}',flush=True)
             except OSError as e:
                 restore_failed=True
