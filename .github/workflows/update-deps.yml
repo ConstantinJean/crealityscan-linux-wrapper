@@ -1,0 +1,54 @@
+name: update-deps
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'  # Mondays at 09:00 UTC
+  workflow_dispatch:
+    inputs:
+      dxvk:
+        description: 'Check and update DXVK'
+        type: boolean
+        default: true
+      wine:
+        description: 'Check and update Wine-Proton'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check and update pinned DXVK and Wine-Proton hashes
+        id: update
+        run: |
+          args=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            [ "${{ inputs.dxvk }}" = "true" ] && args="$args --dxvk"
+            [ "${{ inputs.wine }}" = "true" ] && args="$args --wine"
+          fi
+          python3 scripts/update_deps.py $args
+
+      - name: Open pull request
+        if: steps.update.outputs.updated == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: 'chore(deps): update ${{ steps.update.outputs.summary }}'
+          branch: bot/update-pinned-deps
+          delete-branch: true
+          title: 'chore(deps): update ${{ steps.update.outputs.summary }}'
+          body: |
+            Automated update of pinned runtime dependencies in `config/versions.lock.json`:
+
+            - **Updated:** ${{ steps.update.outputs.summary }}
+            - Previous DXVK hashes were preserved in `dxvk_also_accepted` so existing installs continue to work.
+            - All archive SHA-256, inner binary SHA-256, and `runner_tree_sha256` hashes were computed from the downloaded release archives.
+
+            Please verify CI passes and test with a real scanner (Media Foundation bridge) before merging.

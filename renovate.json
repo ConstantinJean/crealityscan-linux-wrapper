@@ -1,0 +1,21 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Keeps GitHub Actions (SHA-pinned) updated. DXVK and Wine-Proton in config/versions.lock.json are updated by .github/workflows/update-deps.yml because they require computing nested binary and tree SHA-256 digests.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "schedule": [
+    "before 9am on monday"
+  ],
+  "prConcurrentLimit": 5,
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github-actions",
+      "commitMessagePrefix": "ci(deps):"
+    }
+  ]
+}
