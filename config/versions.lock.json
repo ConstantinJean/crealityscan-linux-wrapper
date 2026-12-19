@@ -21,12 +21,12 @@
       "sdk_sha256": "d36c0e8ea1e2123c5bc8288d8676608da255bffd8063e2b051dcf39c3fa79231"
     }
   ],
-  "runner_version": "wine-11.0-g8c33a428032 (Proton)",
-  "runner_archive_url": "https://github.com/doolan-oss/crealityscan-linux-compat/releases/download/wine-runner-v1/wine-proton-exp-11.0-amd64.tar.xz",
-  "runner_archive_sha256": "75397ffd9d5af889a81209be138a5891d222fc17dc6ca40009df2e8cd2838136",
-  "wine_sha256": "15aac501516cb973e29ab32456eed4ca684fb023521a8a885b47856a1fbf3f75",
-  "wineserver_sha256": "6e635fe78cafbb1eb2bb6ab83b4a9b2cc4f8165037b6aa8fc6f7714d84bbce94",
-  "mf_sha256": "90fa33522659448af00d4aad54ffb08f70c1b0ba4a4685e32868b4503fcefafc",
+  "runner_version": "wine-11.0-ge107520e4a0 (Proton)",
+  "runner_archive_url": "https://github.com/Kron4ek/Wine-Builds/releases/download/proton-exp-11.0/wine-proton-exp-11.0-amd64.tar.xz",
+  "runner_archive_sha256": "dca68ffbea2c4728dfece3af44da0bdb608e9f6ecd63e05fd6b59e8339d72081",
+  "wine_sha256": "4d46e2cc453d789fffd07ec05f2a0539e35ba87d17f9342fde4724f30be6c382",
+  "wineserver_sha256": "11c82be7a35e7690f8e0a9520b08f27268d870e40f2573e5927ea1b0b2a87406",
+  "mf_sha256": "2b280389a33702c0c055fd7fe66cee63c2bf9020c0d67f813e67e41da67a90d1",
   "dxvk_version": "v3.2.1 (official release)",
   "dxvk_archive_url": "https://github.com/doitsujin/dxvk/releases/download/v3.2.1/dxvk-3.2.1.tar.gz",
   "dxvk_archive_sha256": "18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c",
@@ -46,5 +46,5 @@
       "d3d11.dll": "aaab753627957ef4d192d91c2816400e486fc0131b15a8d4bdae1ecf4b1a21b8"
     }
   ],
-  "runner_tree_sha256": "bf7464300c5fdb75dfb01c954a2201c68388a44ce70189b81df63dbacc753ab4"
+  "runner_tree_sha256": "58d3a0180f912f6e027a0186c08cfae0eae5d7d9de98dd1fa853a961858507f9"
 }
