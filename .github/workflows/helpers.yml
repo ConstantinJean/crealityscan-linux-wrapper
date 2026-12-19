@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write       # release upload (tags only)
       id-token: write       # build provenance (tags only)
@@ -95,7 +95,7 @@ jobs:
 
           The "Source code" archives below are a snapshot of the commit these helpers were built from. Install from the main branch instead.
 
-          - Built by this repository's \`helpers\` workflow on Ubuntu (ubuntu-latest) from ${GITHUB_SHA}.
+          - Built by this repository's \`helpers\` workflow on Ubuntu 24.04 from ${GITHUB_SHA}.
           - Verify the build provenance: \`gh attestation verify $PACKAGE --repo ${GITHUB_REPOSITORY}\`
           - Licenses for the bundled components are in the archive's \`licenses/\` folder; see THIRD_PARTY_NOTICES.md.
           EOF
@@ -137,7 +137,7 @@ jobs:
           - \`*.run\`: self-installing package (installs to ~/.local/share/crealityscan-linux, adds a menu entry; \`--uninstall\` removes it).
           - \`*-pack.tar.gz\`: the same contents as a plain archive; unpack and run \`./install.sh\`.
           - Both bundle the pinned Wine runner and DXVK, so installing needs no internet.
-          - Built by this repository's workflow on Ubuntu (ubuntu-latest) from ${GITHUB_SHA}. Verify: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`
+          - Built by this repository's workflow on Ubuntu 24.04 from ${GITHUB_SHA}. Verify: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`
           - SHA-256:
           $(sed 's/^/    /' dist/SHA256SUMS)
           EOF
