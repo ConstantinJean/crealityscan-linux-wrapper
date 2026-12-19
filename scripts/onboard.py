@@ -10,6 +10,7 @@ from common import LOCK, ROOT, digest, load, owned, tested
 from exports import default_dir
 import fetch
 import gpuinfo
+from integrity import tree_digest
 
 UDEV_RULE = ROOT/'config/70-creality-pika.rules'
 SDK_STOCK_REL = 'drive_c/Program Files/CrealityScan/CrealityScan_Data/Plugins/x86_64/OrbbecSDK-stock.dll'
@@ -206,6 +207,28 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
     if gpu_name and gpu_name != raw.get('gpu_name'):
         raw['gpu_name'] = gpu_name
         changed = True
+
+    runtime = data_home()/'crealityscan-linux'/'runtime'
+    cur_runner = Path(raw['runner']).expanduser() if raw.get('runner') else None
+    expected_runner = LOCK['runner_archive_url'].rsplit('/', 1)[-1].removesuffix('.tar.xz')
+    if cur_runner and (cur_runner.parent == runtime or cur_runner.exists()) and (
+            cur_runner.name != expected_runner or not cur_runner.exists()
+            or tree_digest(cur_runner) != LOCK['runner_tree_sha256']):
+        new_runner = str(fetch.runner(runtime))
+        if new_runner != raw.get('runner'):
+            print('Updating Wine runner in', config, 'to', LOCK['runner_version'], flush=True)
+            raw['runner'] = new_runner
+            changed = True
+
+    cur_dxvk = Path(raw['dxvk_dir']).expanduser() if raw.get('dxvk_dir') else None
+    dxvk_ok = cur_dxvk and cur_dxvk.is_dir() and all(
+        (cur_dxvk/n).is_file() and digest(cur_dxvk/n) == h for n, h in LOCK['dxvk'].items())
+    if cur_dxvk and (cur_dxvk.parent.parent == runtime or cur_dxvk.exists()) and not dxvk_ok:
+        new_dxvk = str(fetch.dxvk(runtime))
+        if new_dxvk != raw.get('dxvk_dir'):
+            print('Updating DXVK in', config, 'to', LOCK['dxvk_version'], flush=True)
+            raw['dxvk_dir'] = new_dxvk
+            changed = True
 
     if changed:
         tmp = Path(config).with_suffix('.tmp')

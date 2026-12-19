@@ -283,6 +283,43 @@ class RerunTests(unittest.TestCase):
             self.assertEqual(loaded3['installer'], untested.resolve())
             self.assertTrue(loaded3['allow_untested_version'])
 
+    def test_prepare_updates_runner_and_dxvk_when_lock_changes(self):
+        runtime = self.root/'xdg/crealityscan-linux/runtime'
+        old_runner = runtime/'wine-old'
+        old_dxvk = runtime/'dxvk-old/x64'
+        new_runner = runtime/'wine-new'
+        new_dxvk = runtime/'dxvk-new/x64'
+        old_runner.mkdir(parents=True); old_dxvk.mkdir(parents=True)
+        new_runner.mkdir(parents=True); new_dxvk.mkdir(parents=True)
+        installer = self.root/'CrealityScan_win_4.3.5.exe'; installer.write_bytes(b'inst')
+        cfg_path = self.root/'config.local.json'
+        cfg = json.loads((ROOT/'config/config.example.json').read_text())
+        cfg.update(
+            runner=str(old_runner), dxvk_dir=str(old_dxvk),
+            installer=str(installer), data_dir=str(self.root/'share/data'),
+            exports_dir=str(self.root/'Documents/CrealityScan'),
+            gpu_name='Custom GPU',
+        )
+        cfg_path.write_text(json.dumps(cfg))
+        lock_patch = {
+            'runner_archive_url': 'https://example.invalid/wine-new.tar.xz',
+            'runner_version': 'wine-new',
+            'runner_tree_sha256': 'a'*64,
+            'dxvk_version': 'v9.9.9',
+            'dxvk': {'dxgi.dll': 'b'*64, 'd3d11.dll': 'c'*64},
+            'crealityscan_tested': [{'version': '4.3.5', 'installer_sha256': sha(installer), 'sdk_sha256': '5'*64}],
+        }
+        with patch.dict(onboard.LOCK, lock_patch), \
+             patch('onboard.data_home', return_value=self.root/'xdg'), \
+             patch('onboard.fetch.runner', return_value=new_runner) as mock_runner, \
+             patch('onboard.fetch.dxvk', return_value=new_dxvk) as mock_dxvk, \
+             patch.dict(os.environ, {'HOME': str(self.root/'home')}):
+            loaded = onboard.prepare(cfg_path)
+        self.assertEqual(loaded['runner'], new_runner.resolve())
+        self.assertEqual(loaded['dxvk_dir'], new_dxvk.resolve())
+        mock_runner.assert_called_once_with(runtime)
+        mock_dxvk.assert_called_once_with(runtime)
+
     def test_retire_stale_moves_aside_on_crealityscan_version_upgrade(self):
         old = self.root/'CrealityScan_win_4.3.4.exe'; old.write_bytes(b'old-installer')
         new = self.root/'CrealityScan_win_4.3.5.exe'; new.write_bytes(b'new-installer')
