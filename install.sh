@@ -4,9 +4,12 @@
 set -euo pipefail
 DIR="$(dirname -- "$(readlink -f -- "$0")")"
 
+log_info() { printf '%s [INFO] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+log_error() { printf '%s [ERROR] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+
 if [[ -f "$DIR/SHA256SUMS" ]]; then
-  echo "Checking pack contents..."
-  (cd -- "$DIR" && sha256sum --quiet -c SHA256SUMS) || { echo "Pack is damaged or modified; download it again." >&2; exit 1; }
+  log_info "Checking pack contents..."
+  (cd -- "$DIR" && sha256sum --quiet -c SHA256SUMS) || { log_error "Pack is damaged or modified; download it again."; exit 1; }
 fi
 
 missing=()

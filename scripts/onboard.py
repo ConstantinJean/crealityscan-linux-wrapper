@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from common import LOCK, ROOT, digest, load, owned, tested
+from common import LOCK, ROOT, digest, info, load, owned, tested, warn
 from exports import default_dir
 import fetch
 import gpuinfo
@@ -152,7 +152,7 @@ def write_config(path, gpu_name, installer, allow_untested=False, extra_env=None
     c['environment'] = env
     with open(path, 'x') as f:
         json.dump(c, f, indent=2); f.write('\n')
-    print('Created', path, flush=True)
+    info('Created', path)
 
 
 def _validate_installer(path, allow_untested=False):
@@ -179,8 +179,8 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
         release = _validate_installer(cand, allow_untested)
         new_untested = bool(allow_untested and not release)
         if str(cand) != raw.get('installer') or new_untested != bool(raw.get('allow_untested_version', False)):
-            print('Updating installer in', config, 'to', cand.name,
-                  f'({release["version"]})' if release else '(UNTESTED)', flush=True)
+            info('Updating installer in', config, 'to', cand.name,
+                 f'({release["version"]})' if release else '(UNTESTED)')
             raw['installer'] = str(cand)
             raw['allow_untested_version'] = new_untested
             changed = True
@@ -198,8 +198,8 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
                               (not cur or not cur.is_file() or found_ver > (cur_ver or ())))
             if newer_tested or newer_untested:
                 release = tested('installer', found_hash)
-                print('Updating installer in', config, 'to', found.name,
-                      f'({release["version"]})' if release else '(UNTESTED)', flush=True)
+                info('Updating installer in', config, 'to', found.name,
+                     f'({release["version"]})' if release else '(UNTESTED)')
                 raw['installer'] = str(found)
                 raw['allow_untested_version'] = bool(allow_untested and not release)
                 changed = True
@@ -216,7 +216,7 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
             or tree_digest(cur_runner) != LOCK['runner_tree_sha256']):
         new_runner = str(fetch.runner(runtime))
         if new_runner != raw.get('runner'):
-            print('Updating Wine runner in', config, 'to', LOCK['runner_version'], flush=True)
+            info('Updating Wine runner in', config, 'to', LOCK['runner_version'])
             raw['runner'] = new_runner
             changed = True
 
@@ -226,7 +226,7 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
     if cur_dxvk and (cur_dxvk.parent.parent == runtime or cur_dxvk.exists()) and not dxvk_ok:
         new_dxvk = str(fetch.dxvk(runtime))
         if new_dxvk != raw.get('dxvk_dir'):
-            print('Updating DXVK in', config, 'to', LOCK['dxvk_version'], flush=True)
+            info('Updating DXVK in', config, 'to', LOCK['dxvk_version'])
             raw['dxvk_dir'] = new_dxvk
             changed = True
 
@@ -239,7 +239,7 @@ def _update_existing_config(config, installer=None, gpu_name=None, allow_unteste
 def prepare(config, installer=None, gpu_name=None, allow_untested=False):
     """Return a loaded config, creating or updating it (and downloading pinned inputs) if needed."""
     if Path(config).exists():
-        print('Using existing config', config, flush=True)
+        info('Using existing config', config)
         _update_existing_config(config, installer, gpu_name, allow_untested)
         return load(config)
     installer = Path(installer).expanduser().resolve() if installer else find_installer(allow_untested)
@@ -248,7 +248,7 @@ def prepare(config, installer=None, gpu_name=None, allow_untested=False):
         raise RuntimeError(f'No CrealityScan installer found in Downloads. Download CrealityScan for Windows '
                            f'(tested: {versions}) from Creality, then rerun setup (or pass --installer PATH)')
     release = _validate_installer(installer, allow_untested)
-    print('CrealityScan:', release['version'] + ' (tested)' if release else 'UNTESTED version', flush=True)
+    info('CrealityScan:', release['version'] + ' (tested)' if release else 'UNTESTED version')
     extra_env = {k: os.environ[k] for k in ('RUSTICL_ENABLE', 'AMD_DEBUG') if os.environ.get(k)}
     gpu_name = gpu_name or detect_gpu()
     if not gpu_name:
@@ -257,11 +257,11 @@ def prepare(config, installer=None, gpu_name=None, allow_untested=False):
             extra_env['RUSTICL_ENABLE'] = 'radeonsi'
             if any(k in gpu_name.lower() for k in ('tahiti', 'hd 7900', 'r9 200')):
                 extra_env.setdefault('AMD_DEBUG', 'usellvm')
-            print('Enabled Mesa Rusticl for AMD OpenCL:', extra_env, flush=True)
+            info('Enabled Mesa Rusticl for AMD OpenCL:', extra_env)
     if not gpu_name:
         raise RuntimeError('No OpenCL GPU found. Install your GPU OpenCL driver (docs/SETUP.md), '
                            'or pass --gpu-name with your GPU model')
-    print('GPU:', gpu_name, '| Installer:', installer, flush=True)
+    info('GPU:', gpu_name, '| Installer:', installer)
     write_config(config, gpu_name, installer, allow_untested and not release, extra_env=extra_env)
     return load(config)
 
@@ -282,9 +282,9 @@ def set_aside_incomplete(c):
         os.rename(data, aside)
     finally:
         lock.close()
-    print(f'An earlier install that setup could not verify (unfinished, or made from another copy of\n'
-          f'this project) was moved aside to {aside}.\n'
-          f'Your scans in {c["exports_dir"]} are not affected. Delete it once setup has finished.', flush=True)
+    warn(f'An earlier install that setup could not verify (unfinished, or made from another copy of '
+         f'this project) was moved aside to {aside}. '
+         f'Your scans in {c["exports_dir"]} are not affected. Delete it once setup has finished.')
     return aside
 
 
@@ -324,8 +324,8 @@ def retire_stale(c):
         reason = f'Upgrading CrealityScan to {target_version}, so CrealityScan is reinstalled.'
     else:
         reason = 'This update changes the helper programs, so CrealityScan is reinstalled.'
-    print(f'{reason} The previous install\n'
-          f'was moved to {aside}; delete it once the new one works. Scans in {c["exports_dir"]} are untouched.', flush=True)
+    warn(f'{reason} The previous install '
+         f'was moved to {aside}; delete it once the new one works. Scans in {c["exports_dir"]} are untouched.')
     return aside
 
 
@@ -375,7 +375,7 @@ def migrate_settings(c, previous_data):
     old_major = _previous_major(previous_data)
     new_major = _target_major(c)
     if old_major is not None and new_major is not None and old_major != new_major:
-        print(f'Major CrealityScan version changed ({old_major}.x -> {new_major}.x); starting with fresh settings.', flush=True)
+        info(f'Major CrealityScan version changed ({old_major}.x -> {new_major}.x); starting with fresh settings.')
         return []
     migrated = []
     for entry in sorted(prev_users.iterdir()):
@@ -397,7 +397,7 @@ def migrate_settings(c, previous_data):
             if old_major is None and new_major is not None:
                 app_major = _major_version(parsed.get('AppLastLaunchVersion'))
                 if app_major is not None and app_major != new_major:
-                    print(f'Major CrealityScan version changed ({app_major}.x -> {new_major}.x); starting with fresh settings.', flush=True)
+                    info(f'Major CrealityScan version changed ({app_major}.x -> {new_major}.x); starting with fresh settings.')
                     return []
             dst = dst_user/SETTINGS_REL
             if dst.exists() or dst.is_symlink():
@@ -408,7 +408,7 @@ def migrate_settings(c, previous_data):
         except (OSError, ValueError, TypeError):
             continue
     if migrated:
-        print('Preserved CrealityScan settings from previous install.', flush=True)
+        info('Preserved CrealityScan settings from previous install.')
     return migrated
 
 
@@ -420,14 +420,14 @@ def helpers(c, build):
     if LOCK.get('helpers'):
         fetch.helpers(data_home()/'crealityscan-linux/runtime')
     else:
-        print('No prebuilt helpers are pinned yet; building from source', flush=True)
+        info('No prebuilt helpers are pinned yet; building from source')
         build(c)
 
 
 def finish(config):
     entry = desktop_entry(config, icon=app_icon(config))
-    print('Menu entry:', entry, flush=True)
+    info('Menu entry:', entry)
     if not udev_rule_installed():
-        print('\nOne step needs your password: let your user access the scanner, then replug it:\n'
-              f'  sudo cp {UDEV_RULE} /etc/udev/rules.d/ && sudo udevadm control --reload', flush=True)
-    print('\nDone. Open "CrealityScan" from your app menu with the scanner connected.', flush=True)
+        warn('One step needs your password: let your user access the scanner, then replug it:\n'
+             f'  sudo cp {UDEV_RULE} /etc/udev/rules.d/ && sudo udevadm control --reload')
+    info('Done. Open "CrealityScan" from your app menu with the scanner connected.')

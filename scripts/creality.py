@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from integrity import installation_path, save_installation, verify_installation
 import stateio
 from pathlib import Path
-from common import ROOT,RUNTIME_ROOT,LOCK,load,dependencies,digest,expect,owned,environment,sandbox,winpath,tested
+from common import ROOT,RUNTIME_ROOT,LOCK,load,dependencies,digest,expect,owned,environment,sandbox,winpath,tested,info,warn,error
 import pe_exports
 from display import open_display
 from exports import default_dir,link_folders
@@ -42,7 +42,7 @@ def wine(c,log,args,*,backend='disabled',extra=None,gpu=True,display=True,networ
         cmd+=[str(RUNTIME_ROOT/'scripts/run-wine.sh'),*map(str,args)]
         with stateio.open_file(log/'wine.log','xb')as f:code=subprocess.run(cmd,env=host_env,stdout=f,stderr=subprocess.STDOUT).returncode
     stateio.write_new(log/'exit-code.txt',str(code)+'\n')
-    print('Exit:',code,'Logs:',log,flush=True);return code
+    (info if code==0 else warn)('Exit:',code,'Logs:',log);return code
 
 def appdir(c):return c['prefix']/'drive_c/Program Files/CrealityScan'
 
@@ -50,26 +50,26 @@ def install(c):
     dependencies(c,installer=True);hashes=verify_build();lock=owned(c,create=True)
     prefix=c['prefix'];installed=installation_path(c)
     if installed.exists():
-        verify_install(c);print('Already installed; verified without changing the prefix.');return
+        verify_install(c);info('Already installed; verified without changing the prefix.');return
     if prefix.exists()and any(prefix.iterdir()):raise RuntimeError('Incomplete/populated prefix: preserved. Choose a NEW data_dir to retry; never reset it automatically.')
     prefix.mkdir(exist_ok=True);log=logdir(c,'install')
-    print('Installing into new prefix:',prefix,flush=True)
+    info('Installing into new prefix:',prefix)
     code=wine(c,log,[winpath(c['installer']),'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',r'/DIR=C:\Program Files\CrealityScan','/LOG='+winpath(log/'installer.log')],
               extra={'LD_PRELOAD':'','WINEDLLOVERRIDES':'winemenubuilder.exe=d;opencl=b;mscoree,mshtml=d'},gpu=False,seconds=900)
     if code:raise RuntimeError('Installer failed; prefix/logs preserved')
     app=appdir(c);plugins=app/'CrealityScan_Data/Plugins/x86_64';sdk=plugins/'OrbbecSDK.dll'
     if not (app/'CrealityScan.exe').is_file() or not sdk.is_file():raise RuntimeError('Installed executable or SDK missing')
     release=tested('sdk',digest(sdk))
-    if release:print('CrealityScan',release['version'],'(tested)',flush=True)
+    if release:info('CrealityScan',release['version'],'(tested)')
     elif c.get('allow_untested_version',False):
-        print('WARNING: this CrealityScan version is untested with this project. If the scanner or app misbehaves,\n'
-              'install a tested version (see config/versions.lock.json) and please report the result.',flush=True)
+        warn('This CrealityScan version is untested with this project. If the scanner or app misbehaves, '
+             'install a tested version (see config/versions.lock.json) and please report the result.')
     else:raise RuntimeError('Installed SDK is not from a tested CrealityScan version; prefix preserved')
     stateio.copy_file(sdk,plugins/'OrbbecSDK-stock.dll')
     # The proxy's export table is copied from this SDK, so any version's exports forward unchanged.
     with stateio.open_file(sdk) as f:exports=pe_exports.read_exports(f.read(64*1024*1024))
     proxy=pe_exports.add_forwarders((ROOT/'build/sdk-proxy-stub.dll').read_bytes(),'OrbbecSDK.dll','OrbbecSDK-stock',exports)
-    print('SDK proxy forwards',len(exports[1]),'exports',flush=True)
+    info('SDK proxy forwards',len(exports[1]),'exports')
     sdklib=prefix/'drive_c/bridge-sdk';stateio.ensure_directory(sdklib);stateio.copy_file(sdk,sdklib/'OrbbecSDK.dll')
     for name in ('mf.dll','pikacam.dll'):stateio.copy_file(ROOT/'build'/name,app/name)
     stateio.copy_file(c['runner']/'lib/wine/x86_64-windows/mf.dll',app/'mfstock.dll')
@@ -82,7 +82,7 @@ def install(c):
         if name.endswith(('.exe','.dll')):stateio.copy_file(ROOT/'build'/name,diag/name)
     stateio.copy_file(app/'mfstock.dll',diag/'mfstock.dll')
     save_installation(c,hashes)
-    print('Installation and app-local bridge deployment complete.')
+    info('Installation and app-local bridge deployment complete.')
 
 def verify_install(c):
     return verify_installation(c,verify_build())
@@ -95,14 +95,14 @@ def diagnose(c):
     failed=[n for n,code in results.items() if code]
     if failed:raise RuntimeError(f'Diagnostic failure: {", ".join(failed)}. Logs: {c["data_dir"]/"logs"}. '
                                  f'If the GPU check failed, set gpu_name in the config to your GPU model (now "{c["gpu_name"]}")')
-    print('PASSED: Windows GPU OpenCL kernel, rendered OpenGL pixel, synthetic MF source. No scanner was exposed.')
+    info('PASSED: Windows GPU OpenCL kernel, rendered OpenGL pixel, synthetic MF source. No scanner was exposed.')
 
 def prepare_exports(c):
     c['exports_dir'].mkdir(parents=True,exist_ok=True)
     kept,moved=link_folders(c['prefix'],c['exports_dir'])
-    print('Exports and projects folder (the app\'s Documents):',c['exports_dir'],flush=True)
-    if moved:print('Moved into it from the prefix:',', '.join(moved),flush=True)
-    for folder in kept:print('Note: left in the prefix (name already used, other disk or unexpected link):',folder,flush=True)
+    info('Exports and projects folder (the app\'s Documents):',c['exports_dir'])
+    if moved:info('Moved into it from the prefix:',', '.join(moved))
+    for folder in kept:warn('Left in the prefix (name already used, other disk or unexpected link):',folder)
 
 def already_running(c):
     """True while another CrealityScan session runs (this install's session lock, or any
@@ -117,7 +117,7 @@ def start_broker(c,log,serial):
     reopen the scanner after it re-enumerates, e.g. when calibration reboots it."""
     sock=c['data_dir']/'.pika-broker.sock'  # data_dir is mounted into the sandbox at the same path
     if len(str(sock).encode())>=100:
-        print('Note: data_dir path too long for the device broker; the scanner cannot be reopened after it reboots (calibration).',flush=True)
+        warn('data_dir path too long for the device broker; the scanner cannot be reopened after it reboots (calibration).')
         return None,None
     out=stateio.open_file(log/'broker.log','xb')
     p=subprocess.Popen([sys.executable,'-I',str(ROOT/'scripts/pika_broker.py'),str(sock),serial],
@@ -132,7 +132,7 @@ def start_broker(c,log,serial):
 def launch(c,mode,smoke=False,online=None):
     def running():
         # A second click in the menu must not start a second app on the same scanner.
-        print('CrealityScan is already running; not starting another one.',flush=True)
+        warn('CrealityScan is already running; not starting another one.')
         notify('CrealityScan is already running. Switch to its window (it may be behind others).',
                title='CrealityScan is already open')
     if already_running(c):return running()
@@ -169,7 +169,7 @@ def launch(c,mode,smoke=False,online=None):
     if smoke:
         player=stateio.read_text(log/'Player.log')if (log/'Player.log').exists()else ''
         success=code in (0,124) and any(s in player for s in ('HomeState','HomePanel')) and 'Direct3D' in player
-        print('SMOKE:', 'PASSED'if success else 'NOT CONFIRMED; inspect Player.log')
+        (info if success else warn)('SMOKE:', 'PASSED' if success else 'NOT CONFIRMED; inspect Player.log')
         if not success:raise RuntimeError('App startup not confirmed')
     elif code:raise RuntimeError(f'App exited {code}')
 
@@ -230,4 +230,4 @@ def notify(message,title='CrealityScan could not start'):
 if __name__=='__main__':
     try:main()
     except (OSError,ValueError,KeyError,RuntimeError,subprocess.CalledProcessError)as e:
-        print('Refused/failed:',e,file=sys.stderr);notify(str(e));sys.exit(1)
+        error('Refused/failed:',e);notify(str(e));sys.exit(1)

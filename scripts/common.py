@@ -1,5 +1,5 @@
 """Configuration and sandbox boundaries. No shell evaluation of config values."""
-import fcntl,hashlib,json,os,subprocess
+import fcntl,hashlib,json,logging,os,subprocess,sys
 import integrity
 from integrity import tree_digest, installation_path
 from display import MODES
@@ -13,6 +13,18 @@ ENV_KEYS={'OCL_ICD_VENDORS','RUSTICL_ENABLE','AMD_DEBUG','ROCR_VISIBLE_DEVICES',
           '__NV_PRIME_RENDER_OFFLOAD','__GLX_VENDOR_LIBRARY_NAME'}
 def digest(p):
     with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def _setup_logger():
+    lg=logging.getLogger('crealityscan')
+    if not lg.handlers:
+        fmt=logging.Formatter('%(asctime)s [%(levelname)s] %(message)s','%Y-%m-%d %H:%M:%S')
+        out=logging.StreamHandler(sys.stdout);out.setLevel(logging.INFO);out.addFilter(lambda r:r.levelno<logging.ERROR);out.setFormatter(fmt)
+        err=logging.StreamHandler(sys.stderr);err.setLevel(logging.ERROR);err.setFormatter(fmt)
+        lg.addHandler(out);lg.addHandler(err);lg.setLevel(logging.INFO);lg.propagate=False
+    return lg
+_LOGGER=_setup_logger()
+def info(*parts):_LOGGER.info(' '.join(str(p) for p in parts))
+def warn(*parts):_LOGGER.warning(' '.join(str(p) for p in parts))
+def error(*parts):_LOGGER.error(' '.join(str(p) for p in parts))
 def tested(kind,h):
     """The tested CrealityScan release whose installer or SDK has this SHA-256, if any."""
     return next((r for r in LOCK['crealityscan_tested'] if r[kind+'_sha256']==h),None)

@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 import urllib.request
 from build import NAMES as BUILD_NAMES
-from common import LOCK, ROOT, digest
+from common import LOCK, ROOT, digest, info
 from integrity import tree_digest
 
 
@@ -21,9 +21,9 @@ def download(url, sha256, folder):
     # An offline pack ships the pinned archives in the project's downloads/ folder.
     bundled = ROOT/'downloads'/target.name
     if bundled.is_file() and digest(bundled) == sha256:
-        print('Using bundled', bundled.name, flush=True)
+        info('Using bundled', bundled.name)
         return bundled
-    print('Downloading', url, flush=True)
+    info('Downloading', url)
     h = hashlib.sha256()
     with tempfile.NamedTemporaryFile(dir=folder, prefix='.download-', delete=False) as tmp:
         try:
@@ -102,4 +102,4 @@ def helpers(folder, build=ROOT/'build'):
             os.replace(staging/name, build/name)
     finally:
         shutil.rmtree(staging)
-    print('Prebuilt helpers', pin['version'], 'installed in', build, flush=True)
+    info('Prebuilt helpers', pin['version'], 'installed in', build)
