@@ -82,7 +82,11 @@ static CONFIGRET WINAPI bridge_parent(PDEVINST parent,DEVINST id,ULONG flags) {
   if(!parent)return CR_INVALID_POINTER;
   *parent=PARENT_INST;LOG("mapped real Wine HID USB parent to physical composite device");return CR_SUCCESS;
  }
- return CM_Get_Parent(parent,id,flags);
+ /* wine-proton-11.0-3 omits CM_Get_Parent from cfgmgr32.h; resolve dynamically
+  * so the bridge builds across Wine header revisions without redeclaration warnings. */
+ static CONFIGRET (WINAPI *fn)(PDEVINST,DEVINST,ULONG);
+ if(!fn){HMODULE m=GetModuleHandleA("cfgmgr32.dll");if(!m)m=LoadLibraryA("cfgmgr32.dll");if(m)fn=(void*)GetProcAddress(m,"CM_Get_Parent");}
+ return fn?fn(parent,id,flags):CR_NO_SUCH_DEVNODE;
 }
 static CONFIGRET WINAPI bridge_child(PDEVINST child,DEVINST id,ULONG flags) {
  if(id==HCD_INST||id==HUB_INST){if(!child)return CR_INVALID_POINTER;*child=id==HCD_INST?HUB_INST:PARENT_INST;return CR_SUCCESS;}
