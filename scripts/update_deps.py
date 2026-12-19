@@ -21,7 +21,7 @@ USER_AGENT = 'crealityscan-linux-wrapper-dep-updater/1.0'
 DXVK_REPO = 'doitsujin/dxvk'
 WINE_REPO = 'Kron4ek/Wine-Builds'
 DXVK_ASSET_RE = re.compile(r'^dxvk-(\d+\.\d+(?:\.\d+)?)\.tar\.gz$')
-WINE_ASSET_RE = re.compile(r'^wine-proton-(?!exp-)(.+)-amd64\.tar\.xz$')
+WINE_ASSET_RE = re.compile(r'^wine-proton-exp-(.+)-amd64\.tar\.xz$')
 
 
 def api_json(url):
@@ -115,7 +115,8 @@ def update_wine(lock, workdir):
     if not found:
         return None
     tag, name, url = found
-    if lock.get('runner_archive_url') == url:
+    cur_name = lock.get('runner_archive_url', '').rsplit('/', 1)[-1]
+    if cur_name == name:
         return None
 
     archive = workdir / name
